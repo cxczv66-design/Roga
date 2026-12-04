@@ -59,9 +59,14 @@
 ## 5. البناء التلقائي وتحميل ملف APK عبر GitHub Actions
 تمت إضافة ملف سير العمل `.github/workflows/android-ci.yml` ليعمل تلقائياً عند كل `push` أو `pull_request` أو يدوياً عبر زر **Run workflow**:
 1. ادفع المشروع إلى مستودعك على GitHub (تأكد من وجود `debug.keystore.base64` و`.github/workflows/android-ci.yml`).
-2. انتقل إلى تبويب **Actions ← Android CI & APK Build** في المستودع على GitHub.
-3. سيعمل المسار على خطوتين أساسيتين:
+2. **لتفعيل تسجيل Google الحقيقي وFirestore وFirebase AI Gemini في نسخة GitHub Actions:**
+   - افتح ملف `app/google-services.json` داخل AI Studio وانسخ محتواه بالكامل.
+   - في مستودعك على GitHub انتقل إلى **Settings ← Secrets and variables ← Actions ← New repository secret**.
+   - أنشئ Secret باسم `GOOGLE_SERVICES_JSON` والصق فيه محتوى الملف ثم احفظه (أو نزّل ملف الـ APK مباشرة من قائمة **Generate APK** داخل AI Studio).
+   - ملاحظة: يبقى توقيع Google Sign-In مرتبطاً ببصمة SHA-1 لملف `debug.keystore` المُستخدم في التهيئة، لذا حافظ على `debug.keystore.base64` في المستودع.
+3. انتقل إلى تبويب **Actions ← Android CI & APK Build** في المستودع على GitHub.
+4. سيعمل المسار على خطوتين أساسيتين:
    - فحص وتشغيل اختبارات `cloudflare-worker/worker.test.mjs`.
-   - فك تشفير `debug.keystore.base64`، تشغيل `:app:testDebugUnitTest`، وبناء ملف `app-debug.apk` عبر `:app:assembleDebug`.
-4. بعد ظهور علامة النجاح الخضراء، نزّل الملف من قسم **Artifacts ← SmartCodeStudio-debug-apk** وثبّته على هاتفك الأندرويد.
-5. لنشر ملف APK مباشرة في صفحة **Releases**، شغّل الـ workflow يدوياً مع تفعيل خيار `publish_release` أو ادفع وسماً يبدأ بـ `v` (مثل `v1.0.0`).
+   - فك تشفير `debug.keystore.base64`، استعادة `app/google-services.json` من Secret، تشغيل `:app:testDebugUnitTest`، وبناء ملف `app-debug.apk` عبر `:app:assembleDebug`.
+5. بعد ظهور علامة النجاح الخضراء، نزّل الملف من قسم **Artifacts ← SmartCodeStudio-debug-apk** وثبّته على هاتفك الأندرويد.
+6. لنشر ملف APK مباشرة في صفحة **Releases**، شغّل الـ workflow يدوياً مع تفعيل خيار `publish_release` أو ادفع وسماً يبدأ بـ `v` (مثل `v1.0.0`).

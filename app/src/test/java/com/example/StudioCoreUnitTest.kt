@@ -1,6 +1,8 @@
 package com.example
 
 import com.example.core.DiffUtils
+import com.example.core.MarkdownInlineSegment
+import com.example.core.MarkdownUtils
 import com.example.core.SecretGuard
 import com.example.model.DiffLineType
 import org.junit.Assert.assertEquals
@@ -56,5 +58,15 @@ class StudioCoreUnitTest {
         )
         assertTrue(diff.any { it.type == DiffLineType.REMOVED && it.text == "b" })
         assertTrue(diff.any { it.type == DiffLineType.ADDED && it.text == "b2" })
+    }
+
+    @Test
+    fun `markdownUtils parses headings bold and inline code`() {
+        val lines = MarkdownUtils.parseLines("## تقرير **cxczv66-design/siso**\nتم ربط الفرع `main` بنجاح.")
+        assertEquals(2, lines.size)
+        assertEquals(2, lines[0].headingLevel)
+        assertTrue(lines[0].segments.any { it is MarkdownInlineSegment.Bold && it.text == "cxczv66-design/siso" })
+        assertEquals(0, lines[1].headingLevel)
+        assertTrue(lines[1].segments.any { it is MarkdownInlineSegment.InlineCode && it.text == "main" })
     }
 }

@@ -48,6 +48,7 @@ import androidx.compose.material3.FilterChip
 import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
+import androidx.compose.material3.LocalTextStyle
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.ModalDrawerSheet
 import androidx.compose.material3.OutlinedButton
@@ -72,6 +73,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
@@ -94,6 +96,7 @@ import com.example.ui.theme.JetBrainsMonoFontFamily
 
 @Composable
 fun StudioDrawerSheet(
+    isFirebaseSignedIn: Boolean,
     googleUserName: String,
     googleUserEmail: String,
     googlePhotoUrl: String?,
@@ -193,6 +196,7 @@ fun StudioDrawerSheet(
                 when (selectedTab) {
                     0 -> GitHubConnectionTab(
                         githubSession = githubSession,
+                        isFirebaseSignedIn = isFirebaseSignedIn,
                         googleUserName = googleUserName,
                         googleUserEmail = googleUserEmail,
                         googlePhotoUrl = googlePhotoUrl,
@@ -259,6 +263,7 @@ fun StudioDrawerSheet(
 @Composable
 private fun GitHubConnectionTab(
     githubSession: GitHubSessionState,
+    isFirebaseSignedIn: Boolean,
     googleUserName: String,
     googleUserEmail: String,
     googlePhotoUrl: String?,
@@ -396,20 +401,28 @@ private fun GitHubConnectionTab(
                 }
                 Column(modifier = Modifier.weight(1f)) {
                     Text(
-                        text = googleUserName.ifBlank { "مستخدم Google" },
+                        text = if (isFirebaseSignedIn) {
+                            googleUserName.ifBlank { "مستخدم Google" }
+                        } else {
+                            "الوضع المحلي (بدون تسجيل Google)"
+                        },
                         style = MaterialTheme.typography.titleMedium,
                     )
-                    if (googleUserEmail.isNotBlank()) {
+                    if (isFirebaseSignedIn && googleUserEmail.isNotBlank()) {
                         Text(
                             text = googleUserEmail,
-                            style = MaterialTheme.typography.bodySmall,
+                            style = MaterialTheme.typography.bodySmall.copy(textDirection = TextDirection.Ltr),
                             color = MaterialTheme.colorScheme.onSurfaceVariant,
                         )
                     }
                 }
             }
             Text(
-                text = stringResource(R.string.google_identity_note),
+                text = if (isFirebaseSignedIn) {
+                    stringResource(R.string.google_identity_note)
+                } else {
+                    "المزامنة السحابية معطّلة في الوضع المحلي. أضف GOOGLE_SERVICES_JSON في GitHub Secrets لتفعيل تسجيل Google."
+                },
                 style = MaterialTheme.typography.labelSmall,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -419,7 +432,7 @@ private fun GitHubConnectionTab(
             ) {
                 Icon(Icons.AutoMirrored.Outlined.Logout, contentDescription = null, modifier = Modifier.size(16.dp))
                 Spacer(Modifier.width(6.dp))
-                Text("تسجيل الخروج من Google")
+                Text(if (isFirebaseSignedIn) "تسجيل الخروج من Google" else "العودة لشاشة البداية")
             }
         }
     }
@@ -526,6 +539,10 @@ private fun NewRepoTab(
         value = name,
         onValueChange = { name = it },
         label = { Text("اسم المستودع (بالإنجليزية)") },
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
@@ -780,6 +797,10 @@ private fun SettingsTab(
             onUpdatePreferences { p -> p.copy(selectedModel = it) }
         },
         label = { Text("معرّف النموذج (قابل للتعديل)") },
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )
@@ -795,7 +816,16 @@ private fun SettingsTab(
                     modelInput = preset
                     onUpdatePreferences { p -> p.copy(selectedModel = preset) }
                 },
-                label = { Text(preset, maxLines = 1) },
+                label = {
+                    Text(
+                        text = preset,
+                        maxLines = 1,
+                        style = MaterialTheme.typography.labelMedium.copy(
+                            textDirection = TextDirection.Ltr,
+                            fontFamily = JetBrainsMonoFontFamily,
+                        ),
+                    )
+                },
             )
         }
     }
@@ -809,9 +839,17 @@ private fun SettingsTab(
     }
     if (availableModels.isNotEmpty()) {
         Text(
-            text = "النماذج المتوفرة: ${availableModels.joinToString { it.id }}",
+            text = "النماذج المتوفرة:",
             style = MaterialTheme.typography.labelSmall,
             color = MaterialTheme.colorScheme.onSurfaceVariant,
+        )
+        Text(
+            text = availableModels.joinToString(", ") { it.id },
+            style = MaterialTheme.typography.labelSmall.copy(
+                textDirection = TextDirection.Ltr,
+                fontFamily = JetBrainsMonoFontFamily,
+            ),
+            color = MaterialTheme.colorScheme.primary,
         )
     }
     if (!modelWarning.isNullOrBlank()) {
@@ -864,7 +902,16 @@ private fun SettingsTab(
             onUpdatePreferences { p -> p.copy(workerBaseUrl = it) }
         },
         label = { Text("رابط وسيط Cloudflare Worker") },
-        placeholder = { Text("https://smart-code-studio-proxy.yourname.workers.dev") },
+        placeholder = {
+            Text(
+                "https://smart-code-studio-proxy.yourname.workers.dev",
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+            )
+        },
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
         singleLine = true,
         modifier = Modifier.fillMaxWidth(),
     )

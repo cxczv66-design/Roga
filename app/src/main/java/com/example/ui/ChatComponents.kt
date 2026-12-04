@@ -32,6 +32,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.outlined.CallSplit
+import androidx.compose.material.icons.automirrored.outlined.OpenInNew
 import androidx.compose.material.icons.automirrored.outlined.Undo
 import androidx.compose.material.icons.outlined.Assessment
 import androidx.compose.material.icons.outlined.AutoAwesome
@@ -39,7 +40,6 @@ import androidx.compose.material.icons.outlined.Build
 import androidx.compose.material.icons.outlined.CheckCircle
 import androidx.compose.material.icons.outlined.ExpandLess
 import androidx.compose.material.icons.outlined.ExpandMore
-import androidx.compose.material.icons.outlined.OpenInNew
 import androidx.compose.material.icons.outlined.Psychology
 import androidx.compose.material.icons.outlined.Search
 import androidx.compose.material.icons.outlined.StopCircle
@@ -64,15 +64,22 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalLayoutDirection
 import androidx.compose.ui.platform.testTag
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.viewinterop.AndroidView
+import com.example.core.MarkdownInlineSegment
+import com.example.core.MarkdownUtils
 import com.example.model.AgentStatus
 import com.example.model.ChatUiMessage
 import com.example.model.DiffLineType
@@ -91,6 +98,68 @@ import com.example.ui.theme.DiffRemovedBgLight
 import com.example.ui.theme.DiffRemovedTextDark
 import com.example.ui.theme.DiffRemovedTextLight
 import com.example.ui.theme.JetBrainsMonoFontFamily
+
+@Composable
+private fun rememberMarkdownText(raw: String): AnnotatedString {
+    val codeBg = MaterialTheme.colorScheme.surfaceVariant
+    val codeFg = MaterialTheme.colorScheme.primary
+    return remember(raw, codeBg, codeFg) {
+        buildMarkdownAnnotatedString(raw, codeBg, codeFg)
+    }
+}
+
+private fun buildMarkdownAnnotatedString(
+    raw: String,
+    codeBg: Color,
+    codeFg: Color,
+): AnnotatedString = buildAnnotatedString {
+    val lines = MarkdownUtils.parseLines(raw)
+    lines.forEachIndexed { idx, line ->
+        if (idx > 0) append('\n')
+        val isHeading = line.headingLevel > 0
+        val headingSize = when (line.headingLevel) {
+            1 -> 18.sp
+            2 -> 17.sp
+            3 -> 16.sp
+            else -> null
+        }
+        line.segments.forEach { seg ->
+            when (seg) {
+                is MarkdownInlineSegment.Plain -> {
+                    if (isHeading && headingSize != null) {
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold, fontSize = headingSize)) {
+                            append(seg.text)
+                        }
+                    } else {
+                        append(seg.text)
+                    }
+                }
+                is MarkdownInlineSegment.Bold -> {
+                    withStyle(
+                        SpanStyle(
+                            fontWeight = FontWeight.Bold,
+                            fontSize = headingSize ?: 15.sp,
+                        )
+                    ) {
+                        append(seg.text)
+                    }
+                }
+                is MarkdownInlineSegment.InlineCode -> {
+                    withStyle(
+                        SpanStyle(
+                            fontFamily = JetBrainsMonoFontFamily,
+                            fontWeight = FontWeight.Medium,
+                            background = codeBg,
+                            color = codeFg,
+                        )
+                    ) {
+                        append("\u2066 ${seg.text} \u2069")
+                    }
+                }
+            }
+        }
+    }
+}
 
 @Composable
 fun LiveStatusBar(
@@ -266,7 +335,7 @@ fun ChatMessageCard(
                         )
                     }
                     Text(
-                        text = message.content,
+                        text = rememberMarkdownText(message.content),
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -293,7 +362,7 @@ fun ChatMessageCard(
                             Text("فتح Pull Request على GitHub")
                             Spacer(Modifier.width(6.dp))
                             Icon(
-                                imageVector = Icons.Outlined.OpenInNew,
+                                imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                 contentDescription = null,
                                 modifier = Modifier.size(16.dp),
                             )
@@ -407,8 +476,9 @@ fun ChatMessageCard(
                         }
                     }
 
+                    val renderedText = message.content.ifBlank { if (message.streamingActive) "جارٍ الصياغة..." else "" }
                     Text(
-                        text = message.content.ifBlank { if (message.streamingActive) "جارٍ الصياغة..." else "" },
+                        text = rememberMarkdownText(renderedText),
                         style = MaterialTheme.typography.bodyLarge,
                         color = MaterialTheme.colorScheme.onSurface,
                     )
@@ -582,7 +652,7 @@ private fun SearchGroundingSection(
                             },
                             leadingIcon = {
                                 Icon(
-                                    imageVector = Icons.Outlined.OpenInNew,
+                                    imageVector = Icons.AutoMirrored.Outlined.OpenInNew,
                                     contentDescription = null,
                                     modifier = Modifier.size(14.dp),
                                 )

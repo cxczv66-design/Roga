@@ -1,12 +1,17 @@
 package com.example.data.auth
 
 import android.content.Context
+import androidx.datastore.preferences.core.booleanPreferencesKey
 import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
 import androidx.datastore.preferences.preferencesDataStore
+import com.example.model.AccentPalette
 import com.example.model.BackgroundStyle
+import com.example.model.ExecutionMode
 import com.example.model.GitHubUser
+import com.example.model.ThemeMode
+import com.example.model.UserPreferences
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.map
 
@@ -26,7 +31,7 @@ data class LocalAppearanceState(
 
 /**
  * Stores GitHub OAuth session independently from Google Identity (never auto-links accounts)
- * and stores local-only visual background preferences.
+ * and stores local appearance + fallback preferences in DataStore.
  */
 class GitHubAuthStorage(context: Context) {
     private val appContext = context.applicationContext
@@ -41,6 +46,15 @@ class GitHubAuthStorage(context: Context) {
         val OAUTH_STATE = stringPreferencesKey("gh_pending_oauth_state")
         val BG_STYLE = stringPreferencesKey("ui_bg_style")
         val BG_IMAGE_URI = stringPreferencesKey("ui_bg_image_uri")
+
+        val PREF_MODEL = stringPreferencesKey("pref_selected_model")
+        val PREF_EXECUTION_MODE = stringPreferencesKey("pref_execution_mode")
+        val PREF_DIRECT_WRITE = booleanPreferencesKey("pref_direct_write")
+        val PREF_GOOGLE_SEARCH = booleanPreferencesKey("pref_google_search")
+        val PREF_THEME_MODE = stringPreferencesKey("pref_theme_mode")
+        val PREF_ACCENT_PALETTE = stringPreferencesKey("pref_accent_palette")
+        val PREF_WORKER_URL = stringPreferencesKey("pref_worker_base_url")
+        val PREF_GITHUB_CLIENT_ID = stringPreferencesKey("pref_github_client_id")
     }
 
     val githubSessionFlow: Flow<GitHubSessionState> = appContext.studioDataStore.data.map { prefs ->
@@ -69,6 +83,19 @@ class GitHubAuthStorage(context: Context) {
         LocalAppearanceState(
             backgroundStyle = style,
             customBackgroundUri = prefs[Keys.BG_IMAGE_URI].orEmpty(),
+        )
+    }
+
+    val preferencesFlow: Flow<UserPreferences> = appContext.studioDataStore.data.map { prefs ->
+        UserPreferences(
+            selectedModel = prefs[Keys.PREF_MODEL] ?: UserPreferences.DEFAULT_MODEL_ID,
+            executionMode = prefs[Keys.PREF_EXECUTION_MODE] ?: ExecutionMode.PROPOSE.name,
+            directWriteEnabled = prefs[Keys.PREF_DIRECT_WRITE] ?: false,
+            googleSearchEnabled = prefs[Keys.PREF_GOOGLE_SEARCH] ?: true,
+            themeMode = prefs[Keys.PREF_THEME_MODE] ?: ThemeMode.DARK.name,
+            accentPalette = prefs[Keys.PREF_ACCENT_PALETTE] ?: AccentPalette.SAPPHIRE.name,
+            workerBaseUrl = prefs[Keys.PREF_WORKER_URL].orEmpty(),
+            githubClientId = prefs[Keys.PREF_GITHUB_CLIENT_ID].orEmpty(),
         )
     }
 
@@ -114,6 +141,19 @@ class GitHubAuthStorage(context: Context) {
         appContext.studioDataStore.edit { prefs ->
             prefs[Keys.BG_STYLE] = style.name
             prefs[Keys.BG_IMAGE_URI] = customUri
+        }
+    }
+
+    suspend fun savePreferences(userPrefs: UserPreferences) {
+        appContext.studioDataStore.edit { prefs ->
+            prefs[Keys.PREF_MODEL] = userPrefs.selectedModel
+            prefs[Keys.PREF_EXECUTION_MODE] = userPrefs.executionMode
+            prefs[Keys.PREF_DIRECT_WRITE] = userPrefs.directWriteEnabled
+            prefs[Keys.PREF_GOOGLE_SEARCH] = userPrefs.googleSearchEnabled
+            prefs[Keys.PREF_THEME_MODE] = userPrefs.themeMode
+            prefs[Keys.PREF_ACCENT_PALETTE] = userPrefs.accentPalette
+            prefs[Keys.PREF_WORKER_URL] = userPrefs.workerBaseUrl
+            prefs[Keys.PREF_GITHUB_CLIENT_ID] = userPrefs.githubClientId
         }
     }
 }

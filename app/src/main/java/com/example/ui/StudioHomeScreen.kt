@@ -150,6 +150,7 @@ fun StudioHomeScreen(
         drawerState = drawerState,
         drawerContent = {
             StudioDrawerSheet(
+                isFirebaseSignedIn = firebaseUser != null,
                 googleUserName = firebaseUser?.displayName.orEmpty(),
                 googleUserEmail = firebaseUser?.email.orEmpty(),
                 googlePhotoUrl = firebaseUser?.photoUrl?.toString(),

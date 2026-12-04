@@ -179,6 +179,7 @@ class StudioViewModel(
     val isBusyLoading: StateFlow<Boolean> = _isBusyLoading.asStateFlow()
 
     private var activeAgentJob: Job? = null
+    private val localMessagesByConvId = mutableMapOf<String, List<ChatUiMessage>>()
     private val diffHistoryByMessageId = mutableMapOf<String, FileChangeRecord>()
     private val groundingByMessageId = mutableMapOf<String, Pair<List<GroundingSource>, String?>>()
     private val prUrlByMessageId = mutableMapOf<String, String>()
@@ -190,7 +191,16 @@ class StudioViewModel(
     }
 
     private fun observeUserPreferences() {
-        val repo = firestoreRepo ?: return
+        val repo = firestoreRepo
+        if (repo == null) {
+            viewModelScope.launch {
+                githubStorage.preferencesFlow.collect { prefs ->
+                    _preferences.value = prefs.copy(userId = currentUserId)
+                    evaluateModelWarning(prefs.selectedModel, _availableModels.value)
+                }
+            }
+            return
+        }
         viewModelScope.launch {
             repo.observePreferences(currentUserId)
                 .catch { error ->
@@ -310,14 +320,19 @@ class StudioViewModel(
     fun selectConversation(conv: Conversation) {
         stopGeneration()
         _activeConversationId.value = conv.id
+        if (firestoreRepo == null) {
+            _messages.value = localMessagesByConvId[conv.id].orEmpty()
+        }
         _pendingPlan.value = null
     }
 
     fun deleteConversation(convId: String) {
         if (firestoreRepo == null) {
+            localMessagesByConvId.remove(convId)
             _localConversations.update { list -> list.filterNot { it.id == convId } }
             if (_activeConversationId.value == convId) {
                 _activeConversationId.value = ""
+                _messages.value = emptyList()
             }
             return
         }
@@ -448,13 +463,25 @@ class StudioViewModel(
         viewModelScope.launch {
             val convId = _activeConversationId.value
             if (convId.isNotBlank()) {
-                firestoreRepo?.updateConversationMeta(
-                    userId = currentUserId,
-                    conversationId = convId,
-                    title = repo.name,
-                    repoFullName = repo.fullName,
-                    branchName = repo.defaultBranch,
-                )
+                if (firestoreRepo == null) {
+                    _localConversations.update { list ->
+                        list.map {
+                            if (it.id == convId) it.copy(
+                                title = repo.name,
+                                repoFullName = repo.fullName,
+                                branchName = repo.defaultBranch,
+                            ) else it
+                        }
+                    }
+                } else {
+                    firestoreRepo.updateConversationMeta(
+                        userId = currentUserId,
+                        conversationId = convId,
+                        title = repo.name,
+                        repoFullName = repo.fullName,
+                        branchName = repo.defaultBranch,
+                    )
+                }
             }
             githubApi.listBranches(token, repo.ownerLogin, repo.name)
                 .onSuccess { _branches.value = it }
@@ -468,11 +495,19 @@ class StudioViewModel(
         val repoName = _activeRepo.value?.fullName.orEmpty()
         if (convId.isNotBlank() && repoName.isNotBlank()) {
             viewModelScope.launch {
-                firestoreRepo?.updateConversationMeta(
-                    userId = currentUserId,
-                    conversationId = convId,
-                    branchName = branchName,
-                )
+                if (firestoreRepo == null) {
+                    _localConversations.update { list ->
+                        list.map {
+                            if (it.id == convId) it.copy(branchName = branchName) else it
+                        }
+                    }
+                } else {
+                    firestoreRepo.updateConversationMeta(
+                        userId = currentUserId,
+                        conversationId = convId,
+                        branchName = branchName,
+                    )
+                }
             }
         }
     }
@@ -514,6 +549,7 @@ class StudioViewModel(
                             .getOrNull()?.let { configSnippets[path] = it.content }
                     }
 
+                val prefs = _preferences.value
                 val report = aiEngine.generateRepoStatusReport(
                     repoFullName = repo.fullName,
                     branch = branch,
@@ -522,6 +558,8 @@ class StudioViewModel(
                     recentCommits = commits,
                     readmeSnippet = readmeContent,
                     configSnippets = configSnippets,
+                    preferredModelName = prefs.selectedModel,
+                    workerBaseUrl = prefs.workerBaseUrl,
                 ).getOrElse { throw it }
 
                 appendAndPersistMessage(
@@ -553,7 +591,12 @@ class StudioViewModel(
         viewModelScope.launch {
             _isBusyLoading.value = true
             _agentStatus.value = AgentStatus.Thinking
-            aiEngine.generateNewRepoProposal(idea)
+            val prefs = _preferences.value
+            aiEngine.generateNewRepoProposal(
+                idea = idea,
+                preferredModelName = prefs.selectedModel,
+                workerBaseUrl = prefs.workerBaseUrl,
+            )
                 .onSuccess { _repoProposal.value = it }
                 .onFailure { err ->
                     _banner.value = StudioBanner.Error(err.message ?: "تعذّر توليد اقتراح المستودع.")
@@ -598,6 +641,7 @@ class StudioViewModel(
         _preferences.value = updated
         evaluateModelWarning(updated.selectedModel, _availableModels.value)
         viewModelScope.launch {
+            githubStorage.savePreferences(updated)
             firestoreRepo?.savePreferences(currentUserId, updated)
                 ?.onFailure { err ->
                     _banner.value = StudioBanner.Error("تعذّر حفظ الإعدادات في Firestore: ${err.localizedMessage}")
@@ -846,6 +890,8 @@ class StudioViewModel(
                     aiEngine.runSearchGroundedQuery(
                         query = effectivePrompt,
                         history = historyContent,
+                        preferredModelName = prefs.selectedModel,
+                        workerBaseUrl = prefs.workerBaseUrl,
                         callbacks = callbacks,
                     )
                 } else {
@@ -1275,7 +1321,19 @@ class StudioViewModel(
             statusNote = msg.statusNote,
             tokensUsed = msg.tokensUsed.toLong().takeIf { it > 0L },
         )
-        val repo = firestoreRepo ?: return
+        val repo = firestoreRepo
+        if (repo == null) {
+            localMessagesByConvId[convId] = _messages.value
+            _localConversations.update { list ->
+                list.map {
+                    if (it.id == convId) it.copy(
+                        totalTokens = _tokenUsage.value.totalTokens.toLong(),
+                        lastMessagePreview = msg.content.take(120),
+                    ) else it
+                }
+            }
+            return
+        }
         repo.addMessage(currentUserId, convId, msg.id, record)
         repo.updateConversationMeta(
             userId = currentUserId,
