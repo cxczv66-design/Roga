@@ -1,0 +1,138 @@
+{
+  "entities": {
+    "UserPreferences": {
+      "title": "UserPreferences",
+      "description": "User studio settings, model selection, execution mode, and theme preferences",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string",
+          "description": "Authenticated Firebase UID"
+        },
+        "selectedModel": {
+          "type": "string",
+          "description": "Selected model ID such as deepseek-v4-1-flash-1017- or gemini-4-hydrogen"
+        },
+        "executionMode": {
+          "type": "string",
+          "enum": ["AUTO", "PROPOSE"],
+          "description": "Agent execution policy"
+        },
+        "directWriteEnabled": {
+          "type": "boolean",
+          "description": "Explicitly allow direct commits instead of branch + PR"
+        },
+        "googleSearchEnabled": {
+          "type": "boolean",
+          "description": "Enable Google Search Grounding for Gemini"
+        },
+        "themeMode": {
+          "type": "string",
+          "enum": ["DARK", "LIGHT", "SYSTEM"],
+          "description": "App color theme"
+        },
+        "accentPalette": {
+          "type": "string",
+          "enum": ["SAPPHIRE", "EMERALD", "AMETHYST", "AMBER"],
+          "description": "Accent color theme preset"
+        },
+        "workerBaseUrl": {
+          "type": "string",
+          "description": "Cloudflare Worker base URL for GitHub OAuth & proxy"
+        },
+        "githubClientId": {
+          "type": "string",
+          "description": "Public GitHub OAuth App Client ID"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time",
+          "description": "Server timestamp (FieldValue.serverTimestamp())"
+        }
+      },
+      "required": ["userId", "selectedModel", "executionMode", "directWriteEnabled", "googleSearchEnabled", "themeMode", "accentPalette", "workerBaseUrl", "githubClientId", "updatedAt"]
+    },
+    "Conversation": {
+      "title": "Conversation",
+      "description": "Saved coding session tied to a user and optional GitHub repository",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "title": {
+          "type": "string"
+        },
+        "repoFullName": {
+          "type": "string"
+        },
+        "branchName": {
+          "type": "string"
+        },
+        "totalTokens": {
+          "type": "integer"
+        },
+        "lastMessagePreview": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        },
+        "updatedAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "title", "repoFullName", "branchName", "totalTokens", "lastMessagePreview", "createdAt", "updatedAt"]
+    },
+    "ChatMessageRecord": {
+      "title": "ChatMessageRecord",
+      "description": "Individual message inside a saved conversation",
+      "type": "object",
+      "properties": {
+        "userId": {
+          "type": "string"
+        },
+        "role": {
+          "type": "string",
+          "enum": ["USER", "ASSISTANT", "SYSTEM_REPORT", "TOOL"]
+        },
+        "content": {
+          "type": "string"
+        },
+        "thoughtSummary": {
+          "type": "string"
+        },
+        "toolName": {
+          "type": "string"
+        },
+        "statusNote": {
+          "type": "string"
+        },
+        "tokensUsed": {
+          "type": "integer"
+        },
+        "createdAt": {
+          "type": "string",
+          "format": "date-time"
+        }
+      },
+      "required": ["userId", "role", "content", "createdAt"]
+    }
+  },
+  "firestore": {
+    "/users/{userId}/settings/{settingId}": {
+      "schema": { "$ref": "#/entities/UserPreferences" },
+      "description": "Per-user studio preferences document (preferences)"
+    },
+    "/users/{userId}/conversations/{conversationId}": {
+      "schema": { "$ref": "#/entities/Conversation" },
+      "description": "Per-user saved conversations"
+    },
+    "/users/{userId}/conversations/{conversationId}/messages/{messageId}": {
+      "schema": { "$ref": "#/entities/ChatMessageRecord" },
+      "description": "Messages inside a user conversation"
+    }
+  }
+}

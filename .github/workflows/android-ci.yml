@@ -1,0 +1,123 @@
+name: Android CI & APK Build
+
+on:
+  push:
+    branches: [ main, master ]
+    tags: [ 'v*' ]
+  pull_request:
+    branches: [ main, master ]
+  workflow_dispatch:
+    inputs:
+      publish_release:
+        description: "Publish Debug APK to GitHub Releases"
+        required: false
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+jobs:
+  worker-tests:
+    name: Cloudflare Worker Tests
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+
+      - name: Syntax check Worker script
+        run: node --check cloudflare-worker/worker.js
+
+      - name: Run Worker unit tests
+        run: node --test cloudflare-worker/worker.test.mjs
+
+  android-build-and-test:
+    name: Android Unit Tests & Debug APK
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up JDK 21
+        uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: "21"
+
+      - name: Set up Gradle
+        uses: gradle/actions/setup-gradle@v4
+
+      - name: Prepare debug keystore
+        run: |
+          if [ -f debug.keystore.base64 ]; then
+            base64 -d debug.keystore.base64 > debug.keystore
+          elif [ ! -f debug.keystore ]; then
+            keytool -genkeypair -v -keystore debug.keystore \
+              -storepass android -alias androiddebugkey -keypass android \
+              -keyalg RSA -keysize 2048 -validity 10000 \
+              -dname "CN=Android Debug,O=Android,C=US"
+          fi
+
+      - name: Ensure gradlew is executable
+        run: chmod +x ./gradlew
+
+      - name: Run JVM & Robolectric unit tests
+        run: ./gradlew :app:testDebugUnitTest --stacktrace
+
+      - name: Build installable Debug APK
+        run: ./gradlew :app:assembleDebug --stacktrace
+
+      - name: Verify APK output
+        run: |
+          APK_PATH="app/build/outputs/apk/debug/app-debug.apk"
+          test -f "$APK_PATH"
+          ls -lh "$APK_PATH"
+          sha256sum "$APK_PATH"
+
+      - name: Upload unit test report on failure
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: unit-test-report
+          path: app/build/reports/tests/testDebugUnitTest/
+          if-no-files-found: ignore
+
+      - name: Upload downloadable Debug APK
+        uses: actions/upload-artifact@v4
+        with:
+          name: SmartCodeStudio-debug-apk
+          path: app/build/outputs/apk/debug/app-debug.apk
+          retention-days: 30
+          if-no-files-found: error
+
+  publish-release:
+    name: Publish APK to GitHub Releases
+    needs: [ worker-tests, android-build-and-test ]
+    if: startsWith(github.ref, 'refs/tags/v') || (github.event_name == 'workflow_dispatch' && inputs.publish_release == true)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download built APK artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: SmartCodeStudio-debug-apk
+          path: dist
+
+      - name: Prepare versioned APK file
+        run: |
+          TAG_LABEL="${GITHUB_REF_NAME:-manual}"
+          cp dist/app-debug.apk "dist/SmartCodeStudio-${TAG_LABEL}.apk"
+
+      - name: Create GitHub Release with APK
+        uses: softprops/action-gh-release@v2
+        with:
+          tag_name: ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('preview-{0}', github.run_number) }}
+          name: "استوديو الكود الذكي - ${{ startsWith(github.ref, 'refs/tags/v') && github.ref_name || format('Preview #{0}', github.run_number) }}"
+          prerelease: ${{ !startsWith(github.ref, 'refs/tags/v') }}
+          files: dist/SmartCodeStudio-*.apk

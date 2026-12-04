@@ -1,0 +1,6 @@
+{
+  "name": "استوديو الكود الذكي",
+  "description": "وكيل ذكي باللغة العربية يتحدث معك ويبني ويعدّل مستودعات GitHub مباشرة مع بث الردود وأدوات الوكيل والبحث الفوري.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

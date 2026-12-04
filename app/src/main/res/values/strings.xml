@@ -1,0 +1,9 @@
+<resources>
+    <string name="app_name">استوديو الكود الذكي</string>
+    <string name="app_tagline">وكيل هندسة برمجيات ذكي لمستودعات GitHub</string>
+    <string name="sign_in_with_google">تسجيل الدخول بحساب Google</string>
+    <string name="google_identity_note">هوية Google للمزامنة وحفظ المحادثات فقط، ولا ترتبط تلقائياً بحساب GitHub.</string>
+    <string name="connect_github">ربط GitHub بزر واحد</string>
+    <string name="disconnect_github">قطع اتصال GitHub</string>
+    <string name="send_message_hint">صف فكرتك أو التعديل المطلوب...</string>
+</resources>

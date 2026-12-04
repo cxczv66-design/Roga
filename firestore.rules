@@ -1,0 +1,111 @@
+rules_version = '2';
+
+service cloud.firestore {
+  match /databases/{database}/documents {
+    // Global default deny catch-all
+    match /{document=**} {
+      allow read, write: if false;
+    }
+
+    function isSignedIn() {
+      return request.auth != null;
+    }
+
+    function isOwner(userId) {
+      return isSignedIn() && request.auth.uid == userId;
+    }
+
+    function incoming() {
+      return request.resource.data;
+    }
+
+    function existing() {
+      return resource.data;
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() >= 1 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidPreferences(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.selectedModel is string && data.selectedModel.size() >= 1 && data.selectedModel.size() <= 100 &&
+             data.executionMode in ['AUTO', 'PROPOSE'] &&
+             data.directWriteEnabled is bool &&
+             data.googleSearchEnabled is bool &&
+             data.themeMode in ['DARK', 'LIGHT', 'SYSTEM'] &&
+             data.accentPalette in ['SAPPHIRE', 'EMERALD', 'AMETHYST', 'AMBER'] &&
+             data.workerBaseUrl is string && data.workerBaseUrl.size() <= 300 &&
+             data.githubClientId is string && data.githubClientId.size() <= 120 &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidConversation(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.title is string && data.title.size() >= 1 && data.title.size() <= 120 &&
+             data.repoFullName is string && data.repoFullName.size() <= 140 &&
+             data.branchName is string && data.branchName.size() <= 100 &&
+             data.totalTokens is int && data.totalTokens >= 0 &&
+             data.lastMessagePreview is string && data.lastMessagePreview.size() <= 300 &&
+             data.createdAt is timestamp && data.createdAt <= request.time &&
+             data.updatedAt is timestamp && data.updatedAt <= request.time;
+    }
+
+    function isValidMessage(data, userId) {
+      return data.userId is string && data.userId == userId &&
+             data.role in ['USER', 'ASSISTANT', 'SYSTEM_REPORT', 'TOOL'] &&
+             data.content is string && data.content.size() <= 30000 &&
+             (!('thoughtSummary' in data) || (data.thoughtSummary is string && data.thoughtSummary.size() <= 15000)) &&
+             (!('toolName' in data) || (data.toolName is string && data.toolName.size() <= 80)) &&
+             (!('statusNote' in data) || (data.statusNote is string && data.statusNote.size() <= 300)) &&
+             (!('tokensUsed' in data) || (data.tokensUsed is int && data.tokensUsed >= 0)) &&
+             data.createdAt is timestamp && data.createdAt <= request.time;
+    }
+
+    match /users/{userId}/settings/{settingId} {
+      allow get: if isOwner(userId) && settingId == 'preferences';
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       settingId == 'preferences' &&
+                       incoming().keys().hasAll(['userId', 'selectedModel', 'executionMode', 'directWriteEnabled', 'googleSearchEnabled', 'themeMode', 'accentPalette', 'workerBaseUrl', 'githubClientId', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'selectedModel', 'executionMode', 'directWriteEnabled', 'googleSearchEnabled', 'themeMode', 'accentPalette', 'workerBaseUrl', 'githubClientId', 'updatedAt']) &&
+                       isValidPreferences(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       settingId == 'preferences' &&
+                       incoming().userId == existing().userId &&
+                       isValidPreferences(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['selectedModel', 'executionMode', 'directWriteEnabled', 'googleSearchEnabled', 'themeMode', 'accentPalette', 'workerBaseUrl', 'githubClientId', 'updatedAt']);
+      allow delete: if isOwner(userId) && settingId == 'preferences';
+    }
+
+    match /users/{userId}/conversations/{conversationId} {
+      allow get: if isOwner(userId) && isValidId(conversationId);
+      allow list: if isOwner(userId);
+      allow create: if isOwner(userId) &&
+                       isValidId(conversationId) &&
+                       incoming().keys().hasAll(['userId', 'title', 'repoFullName', 'branchName', 'totalTokens', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+                       incoming().keys().hasOnly(['userId', 'title', 'repoFullName', 'branchName', 'totalTokens', 'lastMessagePreview', 'createdAt', 'updatedAt']) &&
+                       isValidConversation(incoming(), userId);
+      allow update: if isOwner(userId) &&
+                       isValidId(conversationId) &&
+                       incoming().userId == existing().userId &&
+                       incoming().createdAt == existing().createdAt &&
+                       isValidConversation(incoming(), userId) &&
+                       incoming().diff(existing()).affectedKeys().hasOnly(['title', 'repoFullName', 'branchName', 'totalTokens', 'lastMessagePreview', 'updatedAt']);
+      allow delete: if isOwner(userId) && isValidId(conversationId);
+
+      match /messages/{messageId} {
+        allow get: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+        allow list: if isOwner(userId) && isValidId(conversationId);
+        allow create: if isOwner(userId) &&
+                         isValidId(conversationId) &&
+                         isValidId(messageId) &&
+                         incoming().keys().hasAll(['userId', 'role', 'content', 'createdAt']) &&
+                         incoming().keys().hasOnly(['userId', 'role', 'content', 'thoughtSummary', 'toolName', 'statusNote', 'tokensUsed', 'createdAt']) &&
+                         isValidMessage(incoming(), userId);
+        allow update: if false;
+        allow delete: if isOwner(userId) && isValidId(conversationId) && isValidId(messageId);
+      }
+    }
+  }
+}
