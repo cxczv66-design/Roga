@@ -49,8 +49,27 @@ jobs:
           distribution: temurin
           java-version: "21"
 
-      - name: Set up Gradle
+      - name: Detect Gradle wrapper
+        id: wrapper
+        run: |
+          if [ -f ./gradlew ] && [ -f ./gradle/wrapper/gradle-wrapper.jar ]; then
+            chmod +x ./gradlew
+            echo "has_wrapper=true" >> "$GITHUB_OUTPUT"
+            echo "cmd=./gradlew" >> "$GITHUB_OUTPUT"
+          else
+            echo "has_wrapper=false" >> "$GITHUB_OUTPUT"
+            echo "cmd=gradle" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up Gradle (Wrapper)
+        if: steps.wrapper.outputs.has_wrapper == 'true'
         uses: gradle/actions/setup-gradle@v4
+
+      - name: Set up Gradle 9.3.1 (No Wrapper Fallback)
+        if: steps.wrapper.outputs.has_wrapper != 'true'
+        uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: "9.3.1"
 
       - name: Prepare debug keystore
         run: |
@@ -63,14 +82,11 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Ensure gradlew is executable
-        run: chmod +x ./gradlew
-
       - name: Run JVM & Robolectric unit tests
-        run: ./gradlew :app:testDebugUnitTest --stacktrace
+        run: ${{ steps.wrapper.outputs.cmd }} :app:testDebugUnitTest --stacktrace
 
       - name: Build installable Debug APK
-        run: ./gradlew :app:assembleDebug --stacktrace
+        run: ${{ steps.wrapper.outputs.cmd }} :app:assembleDebug --stacktrace
 
       - name: Verify APK output
         run: |
