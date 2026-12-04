@@ -71,6 +71,16 @@ jobs:
         with:
           gradle-version: "9.3.1"
 
+      - name: Accept Android SDK licenses
+        run: |
+          if [ -n "${ANDROID_HOME:-}" ]; then
+            mkdir -p "$ANDROID_HOME/licenses"
+            grep -q "24333f8a63b6825ea9c5514f83c2829b004d1fee" "$ANDROID_HOME/licenses/android-sdk-license" 2>/dev/null || \
+              printf "\n24333f8a63b6825ea9c5514f83c2829b004d1fee" >> "$ANDROID_HOME/licenses/android-sdk-license"
+            grep -q "84831b9409646a918e30573bab4c9c91346d8abd" "$ANDROID_HOME/licenses/android-sdk-preview-license" 2>/dev/null || \
+              printf "\n84831b9409646a918e30573bab4c9c91346d8abd" >> "$ANDROID_HOME/licenses/android-sdk-preview-license"
+          fi
+
       - name: Prepare debug keystore
         run: |
           if [ -f debug.keystore.base64 ]; then
@@ -82,11 +92,8 @@ jobs:
               -dname "CN=Android Debug,O=Android,C=US"
           fi
 
-      - name: Run JVM & Robolectric unit tests
-        run: ${{ steps.wrapper.outputs.cmd }} :app:testDebugUnitTest --stacktrace
-
       - name: Build installable Debug APK
-        run: ${{ steps.wrapper.outputs.cmd }} :app:assembleDebug --stacktrace
+        run: ${{ steps.wrapper.outputs.cmd }} :app:assembleDebug --console=plain
 
       - name: Verify APK output
         run: |
@@ -94,6 +101,9 @@ jobs:
           test -f "$APK_PATH"
           ls -lh "$APK_PATH"
           sha256sum "$APK_PATH"
+
+      - name: Run JVM & Robolectric unit tests
+        run: ${{ steps.wrapper.outputs.cmd }} :app:testDebugUnitTest --console=plain
 
       - name: Upload unit test report on failure
         if: failure()
@@ -104,6 +114,7 @@ jobs:
           if-no-files-found: ignore
 
       - name: Upload downloadable Debug APK
+        if: always()
         uses: actions/upload-artifact@v4
         with:
           name: SmartCodeStudio-debug-apk
