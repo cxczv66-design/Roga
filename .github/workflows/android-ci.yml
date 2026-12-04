@@ -93,12 +93,39 @@ jobs:
           fi
 
       - name: Restore google-services.json if secret is set
+        id: google_services
         env:
           GOOGLE_SERVICES_JSON: ${{ secrets.GOOGLE_SERVICES_JSON }}
         run: |
-          if [ -n "${GOOGLE_SERVICES_JSON:-}" ] && [ ! -f app/google-services.json ]; then
-            printf '%s' "$GOOGLE_SERVICES_JSON" > app/google-services.json
-            echo "Restored app/google-services.json from GitHub Secret."
+          if [ -f app/google-services.json ]; then
+            echo "bundled=true" >> "$GITHUB_OUTPUT"
+            echo "Using repository app/google-services.json."
+          elif [ -n "${GOOGLE_SERVICES_JSON:-}" ]; then
+            python3 - <<'PY'
+          import base64, json, os, sys
+          raw = os.environ.get("GOOGLE_SERVICES_JSON", "").strip()
+          data = None
+          if raw.startswith("{"):
+              data = raw
+          else:
+              try:
+                  decoded = base64.b64decode(raw).decode("utf-8").strip()
+                  if decoded.startswith("{"):
+                      data = decoded
+              except Exception:
+                  pass
+          if not data:
+              print("ERROR: GOOGLE_SERVICES_JSON is neither valid JSON nor Base64-encoded JSON.", file=sys.stderr)
+              sys.exit(1)
+          json.loads(data)
+          with open("app/google-services.json", "w", encoding="utf-8") as f:
+              f.write(data)
+          print("Restored and validated app/google-services.json from GitHub Secret.")
+          PY
+            echo "bundled=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "bundled=false" >> "$GITHUB_OUTPUT"
+            echo "::warning::GOOGLE_SERVICES_JSON secret is not set; APK will run in Local Mode without Google Sign-In/Firestore/Firebase AI."
           fi
 
       - name: Build installable Debug APK
@@ -110,6 +137,11 @@ jobs:
           test -f "$APK_PATH"
           ls -lh "$APK_PATH"
           sha256sum "$APK_PATH"
+          if [ "${{ steps.google_services.outputs.bundled }}" = "true" ]; then
+            echo "Firebase & Google Sign-In: ENABLED (google-services.json bundled)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "Firebase & Google Sign-In: LOCAL MODE (set GOOGLE_SERVICES_JSON secret to enable)" >> "$GITHUB_STEP_SUMMARY"
+          fi
 
       - name: Run JVM & Robolectric unit tests
         run: ${{ steps.wrapper.outputs.cmd }} :app:testDebugUnitTest --console=plain

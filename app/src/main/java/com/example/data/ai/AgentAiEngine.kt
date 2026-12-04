@@ -917,6 +917,8 @@ class AgentAiEngine {
         var id: String = "",
         var name: String = "",
         val argumentsBuffer: StringBuilder = StringBuilder(),
+        var extraContent: JSONObject? = null,
+        var thoughtSignature: String = "",
     )
 
     private suspend fun runWorkerAgentLoop(
@@ -998,6 +1000,9 @@ class AgentAiEngine {
                                         assistantContent.append(contentDelta)
                                         callbacks.onTextDelta(contentDelta)
                                     }
+                                    val deltaExtra = delta.optJSONObject("extra_content")
+                                    val deltaSig = delta.optString("thought_signature")
+                                        .ifBlank { delta.optString("thoughtSignature") }
                                     val tcArr = delta.optJSONArray("tool_calls")
                                     if (tcArr != null) {
                                         for (i in 0 until tcArr.length()) {
@@ -1006,6 +1011,21 @@ class AgentAiEngine {
                                             val builder = toolBuilders.getOrPut(idx) { WorkerToolCallBuilder() }
                                             val tcId = tcDelta.optString("id")
                                             if (tcId.isNotBlank() && tcId != "null") builder.id = tcId
+                                            val tcExtra = tcDelta.optJSONObject("extra_content") ?: deltaExtra
+                                            if (tcExtra != null) {
+                                                builder.extraContent = JSONObject(tcExtra.toString())
+                                            }
+                                            val tcSig = tcDelta.optString("thought_signature")
+                                                .ifBlank { tcDelta.optString("thoughtSignature") }
+                                                .ifBlank {
+                                                    tcExtra?.optJSONObject("google")?.optString("thought_signature")
+                                                        ?.ifBlank { tcExtra.optJSONObject("google")?.optString("thoughtSignature") }
+                                                        .orEmpty()
+                                                }
+                                                .ifBlank { deltaSig }
+                                            if (tcSig.isNotBlank() && tcSig != "null") {
+                                                builder.thoughtSignature = tcSig
+                                            }
                                             val fn = tcDelta.optJSONObject("function")
                                             if (fn != null) {
                                                 val fnName = fn.optString("name")
@@ -1039,17 +1059,28 @@ class AgentAiEngine {
                 toolBuilders.values.forEachIndexed { idx, tb ->
                     val resolvedId = tb.id.ifBlank { "call_${loop}_$idx" }
                     tb.id = resolvedId
-                    assistantToolCallsJson.put(
-                        JSONObject()
-                            .put("id", resolvedId)
-                            .put("type", "function")
-                            .put(
-                                "function",
-                                JSONObject()
-                                    .put("name", tb.name)
-                                    .put("arguments", tb.argumentsBuffer.toString().ifBlank { "{}" })
+                    val tcJson = JSONObject()
+                        .put("id", resolvedId)
+                        .put("type", "function")
+                        .put(
+                            "function",
+                            JSONObject()
+                                .put("name", tb.name)
+                                .put("arguments", tb.argumentsBuffer.toString().ifBlank { "{}" })
+                        )
+                    val extraToAttach = tb.extraContent?.let { JSONObject(it.toString()) }
+                        ?: if (tb.thoughtSignature.isNotBlank()) {
+                            JSONObject().put(
+                                "google",
+                                JSONObject().put("thought_signature", tb.thoughtSignature)
                             )
-                    )
+                        } else {
+                            null
+                        }
+                    if (extraToAttach != null) {
+                        tcJson.put("extra_content", extraToAttach)
+                    }
+                    assistantToolCallsJson.put(tcJson)
                 }
 
                 messages.put(

@@ -3,11 +3,14 @@ main = "worker.js"
 compatibility_date = "2025-09-01"
 
 [vars]
-ALLOWED_ORIGINS = "smartcodestudio://oauth,capacitor://localhost,http://localhost"
+ALLOWED_ORIGINS = "smartcodestudio://oauth,capacitor://localhost,http://localhost,https://localhost"
 APP_REDIRECT_URI = "smartcodestudio://oauth/callback"
+GEMINI_BASE_URL = "https://generativelanguage.googleapis.com/v1beta/openai"
 LLM_BASE_URL = "https://api.deepseek.com/v1"
+DEFAULT_GEMINI_MODEL = "gemini-2.5-flash"
 
-# Configure secrets via Wrangler CLI (never commit secrets in this file):
+# Configure secrets via Cloudflare Dashboard or Wrangler CLI (never commit secrets in this file):
+# npx wrangler secret put GEMINI_API_KEY
+# npx wrangler secret put LLM_API_KEY
 # npx wrangler secret put GITHUB_CLIENT_ID
 # npx wrangler secret put GITHUB_CLIENT_SECRET
-# npx wrangler secret put LLM_API_KEY
