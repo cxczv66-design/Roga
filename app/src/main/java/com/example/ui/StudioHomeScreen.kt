@@ -78,6 +78,7 @@ import com.example.model.BackgroundStyle
 import com.example.ui.viewmodel.StudioBanner
 import com.example.ui.viewmodel.StudioViewModel
 import com.google.firebase.Firebase
+import com.google.firebase.FirebaseApp
 import com.google.firebase.auth.auth
 import kotlinx.coroutines.launch
 
@@ -85,6 +86,7 @@ import kotlinx.coroutines.launch
 @Composable
 fun StudioHomeScreen(
     viewModel: StudioViewModel,
+    onExitLocalMode: () -> Unit = {},
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -117,7 +119,11 @@ fun StudioHomeScreen(
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
 
-    val firebaseUser = Firebase.auth.currentUser
+    val firebaseUser = remember(context) {
+        runCatching {
+            if (FirebaseApp.getApps(context).isNotEmpty()) Firebase.auth.currentUser else null
+        }.getOrNull()
+    }
     val isAgentBusy = agentStatus != AgentStatus.Idle && agentStatus != AgentStatus.AwaitingApproval
 
     LaunchedEffect(messages.size) {
@@ -165,7 +171,13 @@ fun StudioHomeScreen(
                 onConnectGitHubOAuth = { viewModel.startGitHubOAuth(context) },
                 onConnectGitHubPat = { showPatDialog = true },
                 onDisconnectGitHub = { viewModel.disconnectGitHub() },
-                onGoogleSignOut = { signOutGoogle(credentialManager, scope) },
+                onGoogleSignOut = {
+                    if (firebaseUser != null) {
+                        signOutGoogle(credentialManager, scope)
+                    } else {
+                        onExitLocalMode()
+                    }
+                },
                 onRefreshRepos = { viewModel.refreshRepos() },
                 onRepoSearchChange = { viewModel.updateRepoSearch(it) },
                 onRepoFilterChange = { viewModel.updateRepoFilter(it) },

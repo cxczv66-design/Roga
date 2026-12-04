@@ -79,6 +79,9 @@ data class AgentTurnCallbacks(
 )
 
 class AgentAiEngine {
+    private fun isFirebaseAvailable(): Boolean =
+        runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess
+
     private val httpClient = OkHttpClient.Builder()
         .connectTimeout(20, TimeUnit.SECONDS)
         .readTimeout(60, TimeUnit.SECONDS)
@@ -314,6 +317,12 @@ class AgentAiEngine {
         history: List<Content>,
         callbacks: AgentTurnCallbacks,
     ) {
+        if (!isFirebaseAvailable()) {
+            callbacks.onTextDelta(
+                "ميزة بحث Google الحيّ غير مفعّلة في هذه الحزمة لأن `google-services.json` غير مدمج في البناء. أضف `GOOGLE_SERVICES_JSON` في GitHub Secrets أو فعّل Cloudflare Worker في الإعدادات."
+            )
+            return
+        }
         val systemText = """
             أنت «استوديو الكود الذكي». استخدم البحث الحي عبر Google للإجابة بدقة وحداثة باللغة العربية،
             واذكر المصادر بوضوح، ولا تدّعِ تشغيل أي اختبارات لم تُجرَ.
@@ -374,10 +383,9 @@ class AgentAiEngine {
         workerBaseUrl: String,
         callbacks: AgentTurnCallbacks,
     ) {
-        // If user explicitly configured a Cloudflare Worker URL and chose a non-Gemini model (like deepseek-v4-1-flash-1017-),
-        // stream through the Worker proxy; otherwise run native Firebase AI Logic (gemini-4-hydrogen + gemini-3.5-flash-lite fallback)
+        val firebaseAvailable = isFirebaseAvailable()
         val isGeminiSelected = preferredModelName.startsWith("gemini-", ignoreCase = true)
-        if (!isGeminiSelected && workerBaseUrl.isNotBlank() && repoFullName.isBlank()) {
+        if ((!firebaseAvailable || !isGeminiSelected) && workerBaseUrl.isNotBlank() && (!firebaseAvailable || repoFullName.isBlank())) {
             val handled = tryWorkerStreaming(
                 workerBaseUrl = workerBaseUrl,
                 modelName = preferredModelName,
@@ -385,6 +393,13 @@ class AgentAiEngine {
                 callbacks = callbacks,
             )
             if (handled) return
+        }
+
+        if (!firebaseAvailable) {
+            callbacks.onTextDelta(
+                "تعذّر تشغيل Gemini عبر Firebase AI لأن `google-services.json` غير مدمج في هذه الحزمة. أضف رابط وسيط Cloudflare Worker في الإعدادات لتشغيل النموذج عبر الوسيط، أو أضف `GOOGLE_SERVICES_JSON` إلى GitHub Secrets قبل البناء."
+            )
+            return
         }
 
         val primaryGeminiName = if (preferredModelName in listOf("gemini-4-hydrogen", "gemini-3.8-flash", "gemini-4-argon")) {
@@ -511,6 +526,11 @@ class AgentAiEngine {
     }
 
     suspend fun generateNewRepoProposal(idea: String): Result<RepoAiProposal> {
+        if (!isFirebaseAvailable()) {
+            return Result.failure(
+                IllegalStateException("يتطلب اقتراح المستودع بالذكاء الاصطناعي تضمين `google-services.json` في البناء.")
+            )
+        }
         return try {
             val prompt = """
                 صفحة فكرة المشروع من المستخدم: "$idea"
@@ -571,6 +591,11 @@ class AgentAiEngine {
         readmeSnippet: String,
         configSnippets: Map<String, String>,
     ): Result<String> {
+        if (!isFirebaseAvailable()) {
+            return Result.success(
+                "تم ربط المستودع **$repoFullName** (الفرع `$branch`) بنجاح (${filePaths.size} ملف، اللغات: ${languages.keys.joinToString()}).\n\nملاحظة: التحليل التلقائي عبر Firebase AI غير متاح في هذه الحزمة لغياب `google-services.json`؛ يمكنك متابعة التعديل وإدارة الفروع عبر GitHub أو ربط Worker في الإعدادات."
+            )
+        }
         val systemText = """
             أنت مهندس مراجعة معمارية. حلّل بيانات المستودع التالية واكتب تقرير حالة منظماً بالعربية يحتوي تحديداً على:
             1. **ما يحتويه المستودع** (نظرة شاملة على البنية والتقنيات)

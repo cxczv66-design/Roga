@@ -83,52 +83,77 @@ fun AppContent(
     val scope = rememberCoroutineScope()
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
-    var currentUser by remember { mutableStateOf(Firebase.auth.currentUser) }
-
-    DisposableEffect(Unit) {
-        val listener = FirebaseAuth.AuthStateListener { auth ->
-            currentUser = auth.currentUser
-        }
-        Firebase.auth.addAuthStateListener(listener)
-        onDispose {
-            Firebase.auth.removeAuthStateListener(listener)
-        }
+    val firebaseReady = remember(context) {
+        runCatching {
+            com.google.firebase.FirebaseApp.getApps(context).isNotEmpty() ||
+                com.google.firebase.FirebaseApp.initializeApp(context) != null
+        }.getOrDefault(false)
     }
 
-    LaunchedEffect(Unit) {
-        if (Firebase.auth.currentUser == null) {
-            attemptAutoSignIn(
-                context = context,
-                credentialManager = credentialManager,
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
-                onUnauthenticated = {},
-                scope = scope,
-            )
+    var currentUser by remember {
+        mutableStateOf(
+            if (firebaseReady) runCatching { Firebase.auth.currentUser }.getOrNull() else null
+        )
+    }
+    var localGuestMode by remember { mutableStateOf(false) }
+
+    if (firebaseReady) {
+        DisposableEffect(Unit) {
+            val auth = Firebase.auth
+            val listener = FirebaseAuth.AuthStateListener { state ->
+                currentUser = state.currentUser
+            }
+            auth.addAuthStateListener(listener)
+            onDispose {
+                auth.removeAuthStateListener(listener)
+            }
+        }
+
+        LaunchedEffect(Unit) {
+            if (runCatching { Firebase.auth.currentUser }.getOrNull() == null) {
+                attemptAutoSignIn(
+                    context = context,
+                    credentialManager = credentialManager,
+                    onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                    onUnauthenticated = {},
+                    scope = scope,
+                )
+            }
         }
     }
 
     val user = currentUser
-    if (user == null) {
+    if (user == null && !localGuestMode) {
         SmartCodeStudioTheme {
             AuthScreen(
-                onAuthSuccess = { currentUser = Firebase.auth.currentUser },
+                onAuthSuccess = {
+                    if (firebaseReady) {
+                        currentUser = runCatching { Firebase.auth.currentUser }.getOrNull()
+                    }
+                },
+                firebaseConfigured = firebaseReady,
+                onContinueLocalOnly = { localGuestMode = true },
             )
         }
     } else {
-        val uid = user.uid
-        key(uid) {
+        val uid = user?.uid ?: "local-studio-user"
+        key(uid, firebaseReady) {
             val viewModel: StudioViewModel = viewModel(
-                key = uid,
+                key = "$uid-$firebaseReady",
                 factory = viewModelFactory {
                     initializer {
                         val app = checkNotNull(this[APPLICATION_KEY]) {
                             "APPLICATION_KEY missing from CreationExtras"
                         }
-                        val dbId = app.getString(R.string.firestore_database_id)
-                        val db = FirebaseFirestore.getInstance(dbId)
+                        val repo = if (firebaseReady && user != null) {
+                            val dbId = app.getString(R.string.firestore_database_id)
+                            StudioFirestoreRepository(FirebaseFirestore.getInstance(dbId))
+                        } else {
+                            null
+                        }
                         StudioViewModel(
                             currentUserId = uid,
-                            firestoreRepo = StudioFirestoreRepository(db),
+                            firestoreRepo = repo,
                             githubStorage = GitHubAuthStorage(app),
                             githubApi = GitHubApiClient(),
                             aiEngine = AgentAiEngine(),
@@ -149,7 +174,10 @@ fun AppContent(
                 themeMode = prefs.resolvedThemeMode(),
                 accentPalette = prefs.resolvedAccentPalette(),
             ) {
-                StudioHomeScreen(viewModel = viewModel)
+                StudioHomeScreen(
+                    viewModel = viewModel,
+                    onExitLocalMode = { localGuestMode = false },
+                )
             }
         }
     }
