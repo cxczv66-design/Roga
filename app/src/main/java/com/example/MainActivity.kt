@@ -25,6 +25,7 @@ import androidx.lifecycle.viewmodel.viewModelFactory
 import com.example.core.configureAppCheck
 import com.example.data.ai.AgentAiEngine
 import com.example.data.auth.GitHubAuthStorage
+import com.example.data.auth.SecureKeyStorage
 import com.example.data.auth.attemptAutoSignIn
 import com.example.data.firestore.StudioFirestoreRepository
 import com.example.data.github.GitHubApiClient
@@ -155,6 +156,7 @@ fun AppContent(
                             currentUserId = uid,
                             firestoreRepo = repo,
                             githubStorage = GitHubAuthStorage(app),
+                            secureKeys = SecureKeyStorage(app),
                             githubApi = GitHubApiClient(),
                             aiEngine = AgentAiEngine(),
                         )

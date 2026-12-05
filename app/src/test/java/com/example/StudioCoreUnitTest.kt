@@ -4,7 +4,21 @@ import com.example.core.DiffUtils
 import com.example.core.MarkdownInlineSegment
 import com.example.core.MarkdownUtils
 import com.example.core.SecretGuard
+import com.example.data.ai.AgentToolResult
+import com.example.data.ai.AgentTurnCallbacks
+import com.example.data.ai.NativeGeminiDirectClient
+import com.example.data.auth.DirectKeysState
 import com.example.model.DiffLineType
+import com.example.model.GroundingSource
+import com.example.model.TokenUsage
+import com.example.model.UserPreferences
+import com.google.firebase.ai.type.FunctionCallPart
+import com.google.firebase.ai.type.content
+import kotlinx.serialization.json.Json
+import kotlinx.serialization.json.JsonArray
+import kotlinx.serialization.json.JsonObject
+import kotlinx.serialization.json.jsonObject
+import kotlinx.serialization.json.jsonPrimitive
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertTrue
@@ -68,5 +82,110 @@ class StudioCoreUnitTest {
         assertTrue(lines[0].segments.any { it is MarkdownInlineSegment.Bold && it.text == "cxczv66-design/siso" })
         assertEquals(0, lines[1].headingLevel)
         assertTrue(lines[1].segments.any { it is MarkdownInlineSegment.InlineCode && it.text == "main" })
+    }
+
+    @Test
+    fun `nativeGeminiDirectClient preserves thoughtSignature and parses functionCall`() {
+        val chunk = Json.parseToJsonElement(
+            """
+            {
+              "candidates": [{
+                "content": {
+                  "parts": [
+                    { "thought": true, "text": "Analyzing repo..." },
+                    { "text": "Checking file now." },
+                    {
+                      "thoughtSignature": "sig_native_abc_999",
+                      "functionCall": {
+                        "name": "read_file",
+                        "args": { "path": "README.md" }
+                      }
+                    }
+                  ]
+                },
+                "groundingMetadata": {
+                  "searchEntryPoint": { "renderedContent": "<div>Search</div>" },
+                  "groundingChunks": [
+                    { "web": { "uri": "https://ai.google.dev", "title": "Google AI" } }
+                  ]
+                }
+              }],
+              "usageMetadata": {
+                "promptTokenCount": 120,
+                "candidatesTokenCount": 45,
+                "thoughtsTokenCount": 15
+              }
+            }
+            """.trimIndent()
+        ).jsonObject
+
+        val collectedParts = mutableListOf<JsonObject>()
+        val collectedCalls = mutableListOf<FunctionCallPart>()
+        val collectedSources = linkedMapOf<String, GroundingSource>()
+        var searchHtml = ""
+        val thoughtOut = StringBuilder()
+        val textOut = StringBuilder()
+        var latestTokens = TokenUsage()
+
+        val callbacks = AgentTurnCallbacks(
+            onThinkingDelta = { thoughtOut.append(it) },
+            onTextDelta = { textOut.append(it) },
+            onTokensUpdated = { latestTokens = it },
+            onToolInvocation = { AgentToolResult(JsonObject(emptyMap())) },
+            onGroundingReceived = { _, _ -> },
+        )
+
+        NativeGeminiDirectClient.processNativeChunk(
+            chunkJson = chunk,
+            collectedModelParts = collectedParts,
+            collectedFunctionCalls = collectedCalls,
+            collectedSources = collectedSources,
+            onSearchHtml = { searchHtml = it },
+            callbacks = callbacks,
+        )
+
+        assertEquals(3, collectedParts.size)
+        assertEquals("sig_native_abc_999", collectedParts[2]["thoughtSignature"]?.jsonPrimitive?.content)
+        assertEquals(1, collectedCalls.size)
+        assertEquals("read_file", collectedCalls[0].name)
+        assertEquals("README.md", collectedCalls[0].args["path"]?.jsonPrimitive?.content)
+        assertEquals("Analyzing repo...", thoughtOut.toString())
+        assertEquals("Checking file now.", textOut.toString())
+        assertEquals("<div>Search</div>", searchHtml)
+        assertTrue(collectedSources.containsKey("https://ai.google.dev"))
+        assertEquals(180, latestTokens.totalTokens)
+    }
+
+    @Test
+    fun `nativeGeminiDirectClient normalizes models and formats errors`() {
+        assertEquals("gemini-2.5-flash", NativeGeminiDirectClient.normalizeGeminiModelId("models/gemini-2.5-flash"))
+        assertEquals("gemini-2.5-flash", NativeGeminiDirectClient.normalizeGeminiModelId("   "))
+        assertEquals(
+            "Gemini Direct HTTP 400: Invalid API key",
+            NativeGeminiDirectClient.formatGeminiError(400, """{"error":{"message":"Invalid API key"}}""")
+        )
+    }
+
+    @Test
+    fun `nativeGeminiDirectClient buildInitialContents appends history and user prompt`() {
+        val history = listOf(
+            content("user") { text("hello") },
+            content("model") { text("hi there") },
+        )
+        val contents: JsonArray = NativeGeminiDirectClient.buildInitialContents(history, "inspect main")
+        assertEquals(3, contents.size)
+        assertEquals("user", contents[0].jsonObject["role"]?.jsonPrimitive?.content)
+        assertEquals("model", contents[1].jsonObject["role"]?.jsonPrimitive?.content)
+        val promptParts = contents[2].jsonObject["parts"] as JsonArray
+        assertEquals("inspect main", promptParts[0].jsonObject["text"]?.jsonPrimitive?.content)
+    }
+
+    @Test
+    fun `direct defaults use gemini-4-hydrogen and deepseek direct base url`() {
+        assertEquals("gemini-4-hydrogen", UserPreferences.DEFAULT_MODEL_ID)
+        assertEquals("deepseek-chat", UserPreferences.DEEPSEEK_CHAT_MODEL)
+        assertEquals("https://api.deepseek.com/v1", DirectKeysState.DEFAULT_LLM_BASE_URL)
+        assertFalse(DirectKeysState().hasGeminiKey)
+        assertFalse(DirectKeysState().hasLlmKey)
     }
 }

@@ -68,9 +68,13 @@ data class UserPreferences(
         enumValues<AccentPalette>().firstOrNull { it.name == accentPalette } ?: AccentPalette.SAPPHIRE
 
     companion object {
-        const val DEFAULT_MODEL_ID = "deepseek-v4-1-flash-1017-"
         const val GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen"
         const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
+        const val GEMINI_38_FLASH_MODEL = "gemini-3.8-flash"
+        const val GEMINI_25_FLASH_MODEL = "gemini-2.5-flash"
+        const val DEEPSEEK_CHAT_MODEL = "deepseek-chat"
+        const val DEEPSEEK_REASONER_MODEL = "deepseek-reasoner"
+        const val DEFAULT_MODEL_ID = GEMINI_PRIMARY_MODEL
     }
 }
 
@@ -258,12 +262,31 @@ data class ModelInfo(
     val ownedBy: String = "",
 )
 
+sealed interface GitHubDeviceFlowState {
+    data object Idle : GitHubDeviceFlowState
+    data object RequestingCode : GitHubDeviceFlowState
+    data class WaitingApproval(
+        val userCode: String,
+        val verificationUri: String,
+        val intervalSeconds: Int,
+        val statusText: String = "انسخ الرمز ثم أكّد الربط في متصفح GitHub",
+    ) : GitHubDeviceFlowState
+    data class Error(val message: String, val hint: String = "") : GitHubDeviceFlowState
+}
+
+data class BatchFileWrite(
+    val path: String,
+    val content: String,
+)
+
 sealed interface AgentStatus {
     data object Idle : AgentStatus
     data object Thinking : AgentStatus
     data class ReadingFile(val path: String) : AgentStatus
     data class SearchingFiles(val query: String) : AgentStatus
     data class EditingFile(val path: String) : AgentStatus
+    data class RunningParallelTools(val count: Int) : AgentStatus
+    data class CommittingBatch(val fileCount: Int) : AgentStatus
     data class CreatingBranch(val branch: String) : AgentStatus
     data class OpeningPullRequest(val title: String) : AgentStatus
     data object SearchingWeb : AgentStatus

@@ -11,22 +11,29 @@ import com.example.core.SecretGuard
 import com.example.data.ai.AgentAiEngine
 import com.example.data.ai.AgentToolResult
 import com.example.data.ai.AgentTurnCallbacks
+import com.example.data.auth.DirectKeysState
 import com.example.data.auth.GitHubAuthStorage
 import com.example.data.auth.GitHubSessionState
 import com.example.data.auth.LocalAppearanceState
+import com.example.data.auth.SecureKeyStorage
 import com.example.data.firestore.StudioFirestoreRepository
+import com.example.data.github.DevicePollResult
 import com.example.data.github.GitHubApiClient
 import com.example.data.github.GitHubApiException
 import com.example.model.AccentPalette
 import com.example.model.AgentStatus
 import com.example.model.BackgroundStyle
+import com.example.model.BatchFileWrite
 import com.example.model.ChatMessageRecord
 import com.example.model.ChatUiMessage
 import com.example.model.Conversation
 import com.example.model.ExecutionMode
 import com.example.model.FileChangeRecord
 import com.example.model.GitHubBranch
+import com.example.model.GitHubDeviceFlowState
+import com.example.model.GitHubFileContent
 import com.example.model.GitHubRepo
+import com.example.model.GitHubTreeItem
 import com.example.model.GroundingSource
 import com.example.model.MessageRole
 import com.example.model.ModelInfo
@@ -46,6 +53,7 @@ import com.google.firebase.firestore.FirebaseFirestoreException
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CompletableDeferred
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.SharingStarted
 import kotlinx.coroutines.flow.StateFlow
@@ -55,16 +63,19 @@ import kotlinx.coroutines.flow.combine
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.flatMapLatest
 import kotlinx.coroutines.flow.flowOf
-import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.flow.update
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import kotlinx.serialization.json.JsonArray
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
+import kotlinx.serialization.json.intOrNull
 import kotlinx.serialization.json.jsonArray
+import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
 
 private const val TAG = "StudioViewModel"
 
@@ -77,12 +88,16 @@ class StudioViewModel(
     private val currentUserId: String,
     private val firestoreRepo: StudioFirestoreRepository?,
     private val githubStorage: GitHubAuthStorage,
+    private val secureKeys: SecureKeyStorage,
     private val githubApi: GitHubApiClient,
     private val aiEngine: AgentAiEngine,
 ) : ViewModel() {
 
     private val _preferences = MutableStateFlow(UserPreferences(userId = currentUserId))
     val preferences: StateFlow<UserPreferences> = _preferences.asStateFlow()
+
+    val directKeys: StateFlow<DirectKeysState> = secureKeys.directKeysFlow
+        .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), DirectKeysState())
 
     val githubSession: StateFlow<GitHubSessionState> = githubStorage.githubSessionFlow
         .stateIn(viewModelScope, SharingStarted.WhileSubscribed(5000L), GitHubSessionState())
@@ -178,11 +193,17 @@ class StudioViewModel(
     private val _isBusyLoading = MutableStateFlow(false)
     val isBusyLoading: StateFlow<Boolean> = _isBusyLoading.asStateFlow()
 
+    private val _deviceFlowState = MutableStateFlow<GitHubDeviceFlowState>(GitHubDeviceFlowState.Idle)
+    val deviceFlowState: StateFlow<GitHubDeviceFlowState> = _deviceFlowState.asStateFlow()
+
+    private var deviceFlowJob: Job? = null
     private var activeAgentJob: Job? = null
     private val localMessagesByConvId = mutableMapOf<String, List<ChatUiMessage>>()
     private val diffHistoryByMessageId = mutableMapOf<String, FileChangeRecord>()
     private val groundingByMessageId = mutableMapOf<String, Pair<List<GroundingSource>, String?>>()
     private val prUrlByMessageId = mutableMapOf<String, String>()
+    private val repoTreeCache = ConcurrentHashMap<String, List<GitHubTreeItem>>()
+    private val repoFileCache = ConcurrentHashMap<String, GitHubFileContent>()
 
     init {
         observeUserPreferences()
@@ -420,9 +441,79 @@ class StudioViewModel(
         }
     }
 
+    fun startGitHubDeviceFlow(clientIdInput: String) {
+        val cleanClientId = clientIdInput.trim()
+        if (cleanClientId.isBlank()) {
+            _deviceFlowState.value = GitHubDeviceFlowState.Error(
+                "أدخل GitHub OAuth Client ID أولاً.",
+                "أنشئ OAuth App في GitHub ← فعّل خيار Enable Device Flow ← انسخ Client ID فقط (لا يتطلب Client Secret)."
+            )
+            return
+        }
+        if (cleanClientId != _preferences.value.githubClientId) {
+            updatePreferences { it.copy(githubClientId = cleanClientId) }
+        }
+        deviceFlowJob?.cancel()
+        deviceFlowJob = viewModelScope.launch {
+            _deviceFlowState.value = GitHubDeviceFlowState.RequestingCode
+            val codeInfo = githubApi.requestDeviceCode(cleanClientId).getOrElse { err ->
+                val hint = (err as? GitHubApiException)?.resolutionHint.orEmpty()
+                _deviceFlowState.value = GitHubDeviceFlowState.Error(err.message ?: "تعذّر بدء Device Flow.", hint)
+                return@launch
+            }
+
+            var intervalSec = codeInfo.intervalSec
+            _deviceFlowState.value = GitHubDeviceFlowState.WaitingApproval(
+                userCode = codeInfo.userCode,
+                verificationUri = codeInfo.verificationUri,
+                intervalSeconds = intervalSec,
+            )
+
+            val deadlineMs = System.currentTimeMillis() + codeInfo.expiresInSec * 1000L
+            while (isActive && System.currentTimeMillis() < deadlineMs) {
+                delay(intervalSec * 1000L)
+                val pollRes = githubApi.pollDeviceAccessToken(cleanClientId, codeInfo.deviceCode, intervalSec)
+                if (pollRes.isFailure) {
+                    val err = pollRes.exceptionOrNull()
+                    val hint = (err as? GitHubApiException)?.resolutionHint.orEmpty()
+                    _deviceFlowState.value = GitHubDeviceFlowState.Error(err?.message ?: "فشل التحقق من التفويض.", hint)
+                    return@launch
+                }
+                when (val state = pollRes.getOrThrow()) {
+                    DevicePollResult.Pending -> Unit
+                    is DevicePollResult.SlowDown -> {
+                        intervalSec = state.newIntervalSec
+                        _deviceFlowState.value = GitHubDeviceFlowState.WaitingApproval(
+                            userCode = codeInfo.userCode,
+                            verificationUri = codeInfo.verificationUri,
+                            intervalSeconds = intervalSec,
+                            statusText = "في انتظار تأكيدك على GitHub (تحديث كل ${intervalSec}ث)...",
+                        )
+                    }
+                    is DevicePollResult.Authorized -> {
+                        githubStorage.saveGitHubSession(state.accessToken, state.user)
+                        _deviceFlowState.value = GitHubDeviceFlowState.Idle
+                        _banner.value = StudioBanner.Info("تم ربط GitHub مباشرة (@${state.user.login}) بنجاح دون أي وسيط.")
+                        refreshRepos()
+                        return@launch
+                    }
+                }
+            }
+            _deviceFlowState.value = GitHubDeviceFlowState.Error("انتهت مهلة انتظار التفويض. أعد طلب الرمز من جديد.")
+        }
+    }
+
+    fun cancelGitHubDeviceFlow() {
+        deviceFlowJob?.cancel()
+        deviceFlowJob = null
+        _deviceFlowState.value = GitHubDeviceFlowState.Idle
+    }
+
     fun disconnectGitHub() {
         viewModelScope.launch {
             githubStorage.clearGitHubSession()
+            repoTreeCache.clear()
+            repoFileCache.clear()
             _repos.value = emptyList()
             _activeRepo.value = null
             _branches.value = emptyList()
@@ -522,7 +613,8 @@ class StudioViewModel(
         activeAgentJob = viewModelScope.launch {
             _agentStatus.value = AgentStatus.InspectingRepo
             try {
-                val tree = githubApi.getRepoTree(token, repo.ownerLogin, repo.name, branch)
+                invalidateBranchCache(repo.ownerLogin, repo.name, branch)
+                val tree = cachedGetRepoTree(token, repo.ownerLogin, repo.name, branch)
                     .getOrElse { throw it }
                 val filePaths = tree.filter { it.type == "blob" }.map { it.path }
                 val languages = githubApi.getLanguages(token, repo.ownerLogin, repo.name)
@@ -533,7 +625,7 @@ class StudioViewModel(
 
                 val readmePath = filePaths.firstOrNull { it.equals("README.md", ignoreCase = true) }
                 val readmeContent = if (readmePath != null) {
-                    githubApi.readFile(token, repo.ownerLogin, repo.name, readmePath, branch)
+                    cachedReadFile(token, repo.ownerLogin, repo.name, readmePath, branch)
                         .getOrNull()?.content.orEmpty()
                 } else ""
 
@@ -545,7 +637,7 @@ class StudioViewModel(
                 filePaths.filter { p -> configCandidates.any { p.endsWith(it, ignoreCase = true) } }
                     .take(4)
                     .forEach { path ->
-                        githubApi.readFile(token, repo.ownerLogin, repo.name, path, branch)
+                        cachedReadFile(token, repo.ownerLogin, repo.name, path, branch)
                             .getOrNull()?.let { configSnippets[path] = it.content }
                     }
 
@@ -560,6 +652,7 @@ class StudioViewModel(
                     configSnippets = configSnippets,
                     preferredModelName = prefs.selectedModel,
                     workerBaseUrl = prefs.workerBaseUrl,
+                    directKeys = directKeys.value,
                 ).getOrElse { throw it }
 
                 appendAndPersistMessage(
@@ -596,6 +689,7 @@ class StudioViewModel(
                 idea = idea,
                 preferredModelName = prefs.selectedModel,
                 workerBaseUrl = prefs.workerBaseUrl,
+                directKeys = directKeys.value,
             )
                 .onSuccess { _repoProposal.value = it }
                 .onFailure { err ->
@@ -649,6 +743,13 @@ class StudioViewModel(
         }
     }
 
+    fun saveDirectKeys(geminiApiKey: String, llmApiKey: String, llmBaseUrl: String) {
+        viewModelScope.launch {
+            secureKeys.saveDirectKeys(geminiApiKey, llmApiKey, llmBaseUrl)
+            _banner.value = StudioBanner.Info("تم حفظ مفاتيح الاتصال المباشر وتشفيرها محلياً داخل Android Keystore.")
+        }
+    }
+
     fun updateAppearance(style: BackgroundStyle, customUri: String) {
         viewModelScope.launch {
             githubStorage.saveAppearance(style, customUri)
@@ -656,31 +757,50 @@ class StudioViewModel(
     }
 
     fun fetchModelsAndValidate() {
+        val keys = directKeys.value
         val workerBase = _preferences.value.workerBaseUrl.trim()
-        if (workerBase.isBlank()) {
-            // Validate against built-in Firebase AI Logic & known default list
-            val builtIn = listOf(
-                ModelInfo(UserPreferences.GEMINI_PRIMARY_MODEL, "firebase-ai-logic"),
-                ModelInfo(UserPreferences.GEMINI_FALLBACK_MODEL, "firebase-ai-logic"),
-                ModelInfo("gemini-3.8-flash", "firebase-ai-logic"),
-            )
-            _availableModels.value = builtIn
-            evaluateModelWarning(_preferences.value.selectedModel, builtIn)
-            _banner.value = StudioBanner.Info("تم جلب قائمة نماذج Firebase AI Logic المتاحة. لفحص deepseek عبر /models أضف رابط Cloudflare Worker.")
-            return
-        }
 
         viewModelScope.launch {
             _isBusyLoading.value = true
-            githubApi.fetchWorkerModels(workerBase)
-                .onSuccess { list ->
-                    _availableModels.value = list
-                    evaluateModelWarning(_preferences.value.selectedModel, list)
-                    _banner.value = StudioBanner.Info("تم جلب ${list.size} نموذجاً من /models.")
-                }
-                .onFailure { err ->
-                    _banner.value = StudioBanner.Error(err.message ?: "تعذّر جلب القائمة من /models.")
-                }
+            val merged = linkedMapOf<String, ModelInfo>()
+
+            if (runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess) {
+                listOf(
+                    ModelInfo(UserPreferences.GEMINI_PRIMARY_MODEL, "firebase-ai-logic"),
+                    ModelInfo(UserPreferences.GEMINI_FALLBACK_MODEL, "firebase-ai-logic"),
+                    ModelInfo(UserPreferences.GEMINI_38_FLASH_MODEL, "firebase-ai-logic"),
+                ).forEach { merged[it.id] = it }
+            }
+
+            if (keys.hasGeminiKey || keys.hasLlmKey) {
+                githubApi.fetchDirectProviderModels(keys.geminiApiKey, keys.llmApiKey, keys.llmBaseUrl)
+                    .onSuccess { directList ->
+                        directList.forEach { merged[it.id] = it }
+                    }
+            }
+
+            if (merged.isEmpty() && workerBase.isNotBlank()) {
+                githubApi.fetchWorkerModels(workerBase)
+                    .onSuccess { workerList ->
+                        workerList.forEach { merged[it.id] = it }
+                    }
+                    .onFailure { err ->
+                        _banner.value = StudioBanner.Error(err.message ?: "تعذّر جلب القائمة من /models.")
+                    }
+            }
+
+            if (merged.isEmpty()) {
+                merged[UserPreferences.GEMINI_PRIMARY_MODEL] = ModelInfo(UserPreferences.GEMINI_PRIMARY_MODEL, "firebase-ai-logic")
+                merged[UserPreferences.GEMINI_FALLBACK_MODEL] = ModelInfo(UserPreferences.GEMINI_FALLBACK_MODEL, "firebase-ai-logic")
+                merged[UserPreferences.GEMINI_25_FLASH_MODEL] = ModelInfo(UserPreferences.GEMINI_25_FLASH_MODEL, "gemini-direct")
+                merged[UserPreferences.DEEPSEEK_CHAT_MODEL] = ModelInfo(UserPreferences.DEEPSEEK_CHAT_MODEL, "deepseek-direct")
+                merged[UserPreferences.DEEPSEEK_REASONER_MODEL] = ModelInfo(UserPreferences.DEEPSEEK_REASONER_MODEL, "deepseek-direct")
+            }
+
+            val finalList = merged.values.toList()
+            _availableModels.value = finalList
+            evaluateModelWarning(_preferences.value.selectedModel, finalList)
+            _banner.value = StudioBanner.Info("تم تحديث قائمة النماذج المتاحة (${finalList.size} نموذج).")
             _isBusyLoading.value = false
         }
     }
@@ -880,9 +1000,13 @@ class StudioViewModel(
                 onToolInvocation = { call ->
                     handleAgentToolCall(call)
                 },
+                onParallelToolsStart = { count ->
+                    _agentStatus.value = AgentStatus.RunningParallelTools(count)
+                },
             )
 
             try {
+                val keysSnapshot = directKeys.value
                 // If no repo is selected and Google Search Grounding is enabled, use Search Grounding directly
                 // so user questions benefit from live Google Search data!
                 if (repo == null && prefs.googleSearchEnabled) {
@@ -892,6 +1016,7 @@ class StudioViewModel(
                         history = historyContent,
                         preferredModelName = prefs.selectedModel,
                         workerBaseUrl = prefs.workerBaseUrl,
+                        directKeys = keysSnapshot,
                         callbacks = callbacks,
                     )
                 } else {
@@ -904,6 +1029,7 @@ class StudioViewModel(
                         directWriteEnabled = prefs.directWriteEnabled,
                         preferredModelName = prefs.selectedModel,
                         workerBaseUrl = prefs.workerBaseUrl,
+                        directKeys = keysSnapshot,
                         callbacks = callbacks,
                     )
                 }
@@ -985,13 +1111,13 @@ class StudioViewModel(
             "list_files" -> {
                 val prefix = call.args["path_prefix"]?.jsonPrimitive?.content.orEmpty().trimStart('/')
                 _agentStatus.value = AgentStatus.SearchingFiles(prefix.ifBlank { "/" })
-                val tree = githubApi.getRepoTree(token, owner, repoName, currentBranch)
+                val tree = cachedGetRepoTree(token, owner, repoName, currentBranch)
                     .getOrElse { err ->
                         return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "فشل قراءة الشجرة"))))
                     }
                 val filtered = tree.filter {
                     it.type == "blob" && (prefix.isBlank() || it.path.startsWith(prefix))
-                }.take(120).map { JsonPrimitive(it.path) }
+                }.take(160).map { JsonPrimitive(it.path) }
 
                 recordToolLogMessage("list_files", "استعراض شجرة الملفات (${filtered.size} ملف)")
                 AgentToolResult(JsonObject(mapOf("branch" to JsonPrimitive(currentBranch), "files" to JsonArray(filtered))))
@@ -1000,12 +1126,12 @@ class StudioViewModel(
             "read_file" -> {
                 val path = call.args["path"]?.jsonPrimitive?.content.orEmpty()
                 _agentStatus.value = AgentStatus.ReadingFile(path)
-                val file = githubApi.readFile(token, owner, repoName, path, currentBranch)
+                val file = cachedReadFile(token, owner, repoName, path, currentBranch)
                     .getOrElse { err ->
                         return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "فشل قراءة الملف"))))
                     }
                 recordToolLogMessage("read_file", "قراءة الملف `$path`")
-                val wrapped = SecretGuard.wrapUntrustedRepoData(file.path, file.content.take(12000))
+                val wrapped = SecretGuard.wrapUntrustedRepoData(file.path, file.content.take(16000))
                 AgentToolResult(
                     JsonObject(
                         mapOf(
@@ -1026,6 +1152,28 @@ class StudioViewModel(
                     }
                 recordToolLogMessage("search_files", "البحث عن '$query' (${hits.size} نتيجة)")
                 AgentToolResult(JsonObject(mapOf("matches" to JsonArray(hits.map { JsonPrimitive(it) }))))
+            }
+
+            "get_recent_commits" -> {
+                val limit = call.args["limit"]?.jsonPrimitive?.intOrNull?.coerceIn(1, 25) ?: 10
+                val commits = githubApi.listCommits(token, owner, repoName, currentBranch, perPage = limit)
+                    .getOrElse { err ->
+                        return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "تعذّر جلب السجل"))))
+                    }
+                recordToolLogMessage("get_recent_commits", "جلب آخر ${commits.size} commits على `$currentBranch`")
+                val arr = JsonArray(
+                    commits.map { c ->
+                        JsonObject(
+                            mapOf(
+                                "sha" to JsonPrimitive(c.sha),
+                                "author" to JsonPrimitive(c.authorName),
+                                "message" to JsonPrimitive(c.message),
+                                "date" to JsonPrimitive(c.dateIso),
+                            )
+                        )
+                    }
+                )
+                AgentToolResult(JsonObject(mapOf("branch" to JsonPrimitive(currentBranch), "commits" to arr)))
             }
 
             "create_branch" -> {
@@ -1049,7 +1197,7 @@ class StudioViewModel(
                 val reason = call.args["reason"]?.jsonPrimitive?.content.orEmpty()
 
                 val targetBranch = ensureSafeWorkingBranch(token, repo, currentBranch)
-                val existing = githubApi.readFile(token, owner, repoName, path, targetBranch).getOrNull()
+                val existing = cachedReadFile(token, owner, repoName, path, targetBranch).getOrNull()
 
                 // Confirm before full rewrite of an existing non-trivial file
                 if (existing != null && existing.content.lines().size > 5) {
@@ -1081,6 +1229,7 @@ class StudioViewModel(
                 ).getOrElse { err ->
                     return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "فشل كتابة الملف"))))
                 }
+                invalidateBranchCache(owner, repoName, targetBranch)
 
                 val diff = DiffUtils.computeUnifiedDiff(existing?.content.orEmpty(), newContent)
                 val change = FileChangeRecord(
@@ -1130,6 +1279,7 @@ class StudioViewModel(
                 ).getOrElse { err ->
                     return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "فشل حفظ التعديل"))))
                 }
+                invalidateBranchCache(owner, repoName, targetBranch)
 
                 val diff = DiffUtils.computeUnifiedDiff(existing.content, updatedContent)
                 val change = FileChangeRecord(
@@ -1146,6 +1296,69 @@ class StudioViewModel(
                 )
                 recordToolLogMessage("edit_file", reason.ifBlank { "تعديل جزئي في `$path`" }, diffChange = change)
                 AgentToolResult(JsonObject(mapOf("status" to JsonPrimitive("ok"), "branch" to JsonPrimitive(targetBranch), "commit_sha" to JsonPrimitive(commitSha), "file_sha" to JsonPrimitive(newSha))))
+            }
+
+            "batch_write_files" -> {
+                val filesJson = call.args["files"]?.jsonArray.orEmpty()
+                val batchFiles = filesJson.mapNotNull { elem ->
+                    val obj = runCatching { elem.jsonObject }.getOrNull() ?: return@mapNotNull null
+                    val path = obj["path"]?.jsonPrimitive?.content.orEmpty().trim()
+                    val content = obj["content"]?.jsonPrimitive?.content.orEmpty()
+                    if (path.isNotBlank()) BatchFileWrite(path, content) else null
+                }
+                if (batchFiles.isEmpty()) {
+                    return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive("لم تُمرّر ملفات صالحة في batch_write_files."))))
+                }
+                val commitMsg = call.args["commit_message"]?.jsonPrimitive?.content.orEmpty()
+                    .ifBlank { "feat: update ${batchFiles.size} files atomically" }
+                val reason = call.args["reason"]?.jsonPrimitive?.content.orEmpty()
+
+                val targetBranch = ensureSafeWorkingBranch(token, repo, currentBranch)
+                _agentStatus.value = AgentStatus.CommittingBatch(batchFiles.size)
+
+                val beforeSnapshots = batchFiles.associate { f ->
+                    f.path to cachedReadFile(token, owner, repoName, f.path, targetBranch).getOrNull()
+                }
+                val commitSha = githubApi.commitMultipleFiles(
+                    token = token,
+                    owner = owner,
+                    repo = repoName,
+                    branch = targetBranch,
+                    files = batchFiles,
+                    commitMessage = commitMsg,
+                ).getOrElse { err ->
+                    return AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive(err.message ?: "فشل الدمج الذري للملفات"))))
+                }
+                invalidateBranchCache(owner, repoName, targetBranch)
+
+                batchFiles.forEach { f ->
+                    val prev = beforeSnapshots[f.path]
+                    val diff = DiffUtils.computeUnifiedDiff(prev?.content.orEmpty(), f.content)
+                    val change = FileChangeRecord(
+                        id = UUID.randomUUID().toString(),
+                        repoFullName = repo.fullName,
+                        branch = targetBranch,
+                        path = f.path,
+                        actionLabel = if (prev == null) "إنشاء (دمج ذري)" else "تحديث (دمج ذري)",
+                        beforeContent = prev?.content,
+                        previousSha = prev?.sha,
+                        afterContent = f.content,
+                        commitSha = commitSha,
+                        diffLines = diff,
+                    )
+                    recordToolLogMessage("batch_write_files", reason.ifBlank { "${change.actionLabel}: `${f.path}`" }, diffChange = change)
+                }
+
+                AgentToolResult(
+                    JsonObject(
+                        mapOf(
+                            "status" to JsonPrimitive("ok"),
+                            "branch" to JsonPrimitive(targetBranch),
+                            "commit_sha" to JsonPrimitive(commitSha),
+                            "files_count" to JsonPrimitive(batchFiles.size),
+                        )
+                    )
+                )
             }
 
             "delete_file" -> {
@@ -1180,6 +1393,7 @@ class StudioViewModel(
                     githubApi.deleteFile(token, owner, repoName, p, commitMsg, targetBranch, file.sha)
                         .onSuccess { deletedCount++ }
                 }
+                invalidateBranchCache(owner, repoName, targetBranch)
                 recordToolLogMessage("delete_file", reason.ifBlank { "حذف $deletedCount ملفاً" })
                 AgentToolResult(JsonObject(mapOf("deleted_count" to JsonPrimitive(deletedCount), "branch" to JsonPrimitive(targetBranch))))
             }
@@ -1202,6 +1416,40 @@ class StudioViewModel(
 
             else -> AgentToolResult(JsonObject(mapOf("error" to JsonPrimitive("أداة غير معروفة: ${call.name}"))))
         }
+    }
+
+    private suspend fun cachedGetRepoTree(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+    ): Result<List<GitHubTreeItem>> {
+        val key = "$owner/$repo@$branch"
+        repoTreeCache[key]?.let { return Result.success(it) }
+        return githubApi.getRepoTree(token, owner, repo, branch).onSuccess { items ->
+            repoTreeCache[key] = items
+        }
+    }
+
+    private suspend fun cachedReadFile(
+        token: String,
+        owner: String,
+        repo: String,
+        path: String,
+        branch: String,
+    ): Result<GitHubFileContent> {
+        val cleanPath = path.trimStart('/')
+        val key = "$owner/$repo@$branch:$cleanPath"
+        repoFileCache[key]?.let { return Result.success(it) }
+        return githubApi.readFile(token, owner, repo, cleanPath, branch).onSuccess { file ->
+            repoFileCache[key] = file
+        }
+    }
+
+    private fun invalidateBranchCache(owner: String, repo: String, branch: String) {
+        val prefix = "$owner/$repo@$branch"
+        repoTreeCache.remove(prefix)
+        repoFileCache.keys.filter { it.startsWith("$prefix:") }.forEach { repoFileCache.remove(it) }
     }
 
     private suspend fun ensureSafeWorkingBranch(

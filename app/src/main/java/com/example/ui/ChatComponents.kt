@@ -174,6 +174,8 @@ fun LiveStatusBar(
         is AgentStatus.ReadingFile -> "يقرأ الملف ${status.path}"
         is AgentStatus.SearchingFiles -> "يبحث في الملفات: ${status.query}"
         is AgentStatus.EditingFile -> "يعدّل الملف ${status.path}"
+        is AgentStatus.RunningParallelTools -> "ينفّذ ${status.count} عمليات قراءة بالتوازي..."
+        is AgentStatus.CommittingBatch -> "يدمج ${status.fileCount} ملفات في Commit واحد..."
         is AgentStatus.CreatingBranch -> "ينشئ الفرع ${status.branch}"
         is AgentStatus.OpeningPullRequest -> "يفتح Pull Request..."
         AgentStatus.SearchingWeb -> "يبحث عبر Google Search..."

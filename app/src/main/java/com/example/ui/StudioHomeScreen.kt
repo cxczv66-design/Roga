@@ -94,6 +94,8 @@ fun StudioHomeScreen(
     val credentialManager = remember(context) { CredentialManager.create(context) }
 
     val preferences by viewModel.preferences.collectAsStateWithLifecycle()
+    val directKeys by viewModel.directKeys.collectAsStateWithLifecycle()
+    val deviceFlowState by viewModel.deviceFlowState.collectAsStateWithLifecycle()
     val githubSession by viewModel.githubSession.collectAsStateWithLifecycle()
     val appearance by viewModel.appearance.collectAsStateWithLifecycle()
     val repos by viewModel.filteredRepos.collectAsStateWithLifecycle()
@@ -116,8 +118,15 @@ fun StudioHomeScreen(
     val isBusyLoading by viewModel.isBusyLoading.collectAsStateWithLifecycle()
 
     var showPatDialog by remember { mutableStateOf(false) }
+    var showDeviceFlowDialog by remember { mutableStateOf(false) }
     var inputText by remember { mutableStateOf("") }
     val listState = rememberLazyListState()
+
+    LaunchedEffect(githubSession.connected) {
+        if (githubSession.connected) {
+            showDeviceFlowDialog = false
+        }
+    }
 
     val firebaseUser = remember(context) {
         runCatching {
@@ -146,6 +155,16 @@ fun StudioHomeScreen(
         )
     }
 
+    if (showDeviceFlowDialog) {
+        GitHubDeviceFlowDialog(
+            savedClientId = preferences.githubClientId,
+            state = deviceFlowState,
+            onStartFlow = { clientId -> viewModel.startGitHubDeviceFlow(clientId) },
+            onCancelFlow = { viewModel.cancelGitHubDeviceFlow() },
+            onDismiss = { showDeviceFlowDialog = false },
+        )
+    }
+
     ModalNavigationDrawer(
         drawerState = drawerState,
         drawerContent = {
@@ -162,6 +181,7 @@ fun StudioHomeScreen(
                 branches = branches,
                 activeBranch = activeBranch,
                 preferences = preferences,
+                directKeys = directKeys,
                 appearance = appearance,
                 availableModels = availableModels,
                 modelWarning = modelWarning,
@@ -169,6 +189,7 @@ fun StudioHomeScreen(
                 conversations = conversations,
                 activeConversationId = activeConvId,
                 isBusy = isBusyLoading || isAgentBusy,
+                onConnectGitHubDeviceFlow = { showDeviceFlowDialog = true },
                 onConnectGitHubOAuth = { viewModel.startGitHubOAuth(context) },
                 onConnectGitHubPat = { showPatDialog = true },
                 onDisconnectGitHub = { viewModel.disconnectGitHub() },
@@ -193,6 +214,7 @@ fun StudioHomeScreen(
                     }
                 },
                 onUpdatePreferences = { viewModel.updatePreferences(it) },
+                onSaveDirectKeys = { gKey, lKey, lBase -> viewModel.saveDirectKeys(gKey, lKey, lBase) },
                 onUpdateAppearance = { style, uri -> viewModel.updateAppearance(style, uri) },
                 onFetchModels = { viewModel.fetchModelsAndValidate() },
                 onNewConversation = { viewModel.startNewConversation() },

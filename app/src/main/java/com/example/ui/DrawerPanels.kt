@@ -73,11 +73,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.stringResource
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.PasswordVisualTransformation
 import androidx.compose.ui.text.style.TextDirection
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import coil.compose.AsyncImage
 import com.example.R
+import com.example.data.auth.DirectKeysState
 import com.example.data.auth.GitHubSessionState
 import com.example.data.auth.LocalAppearanceState
 import com.example.model.AccentPalette
@@ -108,6 +110,7 @@ fun StudioDrawerSheet(
     branches: List<GitHubBranch>,
     activeBranch: String,
     preferences: UserPreferences,
+    directKeys: DirectKeysState,
     appearance: LocalAppearanceState,
     availableModels: List<ModelInfo>,
     modelWarning: String?,
@@ -115,6 +118,7 @@ fun StudioDrawerSheet(
     conversations: List<Conversation>,
     activeConversationId: String,
     isBusy: Boolean,
+    onConnectGitHubDeviceFlow: () -> Unit,
     onConnectGitHubOAuth: () -> Unit,
     onConnectGitHubPat: () -> Unit,
     onDisconnectGitHub: () -> Unit,
@@ -129,6 +133,7 @@ fun StudioDrawerSheet(
     onClearRepoProposal: () -> Unit,
     onCreateNewRepo: (NewRepoRequest) -> Unit,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
+    onSaveDirectKeys: (String, String, String) -> Unit,
     onUpdateAppearance: (BackgroundStyle, String) -> Unit,
     onFetchModels: () -> Unit,
     onNewConversation: () -> Unit,
@@ -200,6 +205,8 @@ fun StudioDrawerSheet(
                         googleUserName = googleUserName,
                         googleUserEmail = googleUserEmail,
                         googlePhotoUrl = googlePhotoUrl,
+                        hasWorkerUrl = preferences.workerBaseUrl.isNotBlank(),
+                        onConnectGitHubDeviceFlow = onConnectGitHubDeviceFlow,
                         onConnectGitHubOAuth = onConnectGitHubOAuth,
                         onConnectGitHubPat = onConnectGitHubPat,
                         onDisconnectGitHub = onDisconnectGitHub,
@@ -236,12 +243,15 @@ fun StudioDrawerSheet(
                     )
                     3 -> SettingsTab(
                         preferences = preferences,
+                        directKeys = directKeys,
+                        isFirebaseConfigured = isFirebaseSignedIn || runCatching { com.google.firebase.FirebaseApp.getInstance() }.isSuccess,
                         appearance = appearance,
                         availableModels = availableModels,
                         modelWarning = modelWarning,
                         conversations = conversations,
                         activeConversationId = activeConversationId,
                         onUpdatePreferences = onUpdatePreferences,
+                        onSaveDirectKeys = onSaveDirectKeys,
                         onUpdateAppearance = onUpdateAppearance,
                         onFetchModels = onFetchModels,
                         onNewConversation = {
@@ -267,6 +277,8 @@ private fun GitHubConnectionTab(
     googleUserName: String,
     googleUserEmail: String,
     googlePhotoUrl: String?,
+    hasWorkerUrl: Boolean,
+    onConnectGitHubDeviceFlow: () -> Unit,
     onConnectGitHubOAuth: () -> Unit,
     onConnectGitHubPat: () -> Unit,
     onDisconnectGitHub: () -> Unit,
@@ -347,17 +359,17 @@ private fun GitHubConnectionTab(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "اربط حساب GitHub عبر OAuth App (من خلال وسيط Cloudflare Worker بأدنى صلاحيات: repo و user:email) لتتمكن من بناء وتعديل المستودعات.",
+                    text = "اربط حساب GitHub مباشرةً بدون وسيط عبر Device Flow الرسمي أو برمز مطوّر (PAT) بصلاحيتي repo و user:email.",
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
                 Button(
-                    onClick = onConnectGitHubOAuth,
+                    onClick = onConnectGitHubDeviceFlow,
                     modifier = Modifier.fillMaxWidth().height(48.dp).testTag("connect_github_button"),
                 ) {
                     Icon(Icons.Outlined.CloudDone, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text(stringResource(R.string.connect_github))
+                    Text("ربط مباشر (Device Flow)")
                 }
                 OutlinedButton(
                     onClick = onConnectGitHubPat,
@@ -365,7 +377,15 @@ private fun GitHubConnectionTab(
                 ) {
                     Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
                     Spacer(Modifier.width(8.dp))
-                    Text("ربط مباشر برمز مطوّر (PAT)")
+                    Text("ربط سريع برمز مطوّر (PAT)")
+                }
+                if (hasWorkerUrl) {
+                    TextButton(
+                        onClick = onConnectGitHubOAuth,
+                        modifier = Modifier.fillMaxWidth(),
+                    ) {
+                        Text("أو الربط عبر وسيط Worker الاختياري")
+                    }
                 }
             }
         }
@@ -765,12 +785,15 @@ private fun ExistingReposTab(
 @Composable
 private fun SettingsTab(
     preferences: UserPreferences,
+    directKeys: DirectKeysState,
+    isFirebaseConfigured: Boolean,
     appearance: LocalAppearanceState,
     availableModels: List<ModelInfo>,
     modelWarning: String?,
     conversations: List<Conversation>,
     activeConversationId: String,
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
+    onSaveDirectKeys: (String, String, String) -> Unit,
     onUpdateAppearance: (BackgroundStyle, String) -> Unit,
     onFetchModels: () -> Unit,
     onNewConversation: () -> Unit,
@@ -788,8 +811,35 @@ private fun SettingsTab(
 
     var modelInput by remember(preferences.selectedModel) { mutableStateOf(preferences.selectedModel) }
     var workerUrlInput by remember(preferences.workerBaseUrl) { mutableStateOf(preferences.workerBaseUrl) }
+    var geminiKeyInput by remember(directKeys.geminiApiKey) { mutableStateOf(directKeys.geminiApiKey) }
+    var llmKeyInput by remember(directKeys.llmApiKey) { mutableStateOf(directKeys.llmApiKey) }
+    var llmBaseUrlInput by remember(directKeys.llmBaseUrl) { mutableStateOf(directKeys.llmBaseUrl) }
+    var showOptionalWorker by remember { mutableStateOf(preferences.workerBaseUrl.isNotBlank()) }
 
-    Text("النموذج والذكاء الاصطناعي", style = MaterialTheme.typography.titleMedium)
+    Text("النموذج والاتصال المباشر", style = MaterialTheme.typography.titleMedium)
+
+    Card(
+        shape = RoundedCornerShape(14.dp),
+        colors = CardDefaults.cardColors(containerColor = MaterialTheme.colorScheme.surfaceContainerLow),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+    ) {
+        Column(modifier = Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(
+                text = "حالة المسارات المباشرة (بدون وسيط):",
+                style = MaterialTheme.typography.labelLarge,
+            )
+            Text(
+                text = buildString {
+                    append(if (isFirebaseConfigured) "• Firebase AI Logic: مفعّل\n" else "• Firebase AI Logic: غير مدمج\n")
+                    append(if (directKeys.hasGeminiKey) "• Gemini Native Direct: مفتاح مشفّر محفوظ\n" else "• Gemini Native Direct: بدون مفتاح شخصي\n")
+                    append(if (directKeys.hasLlmKey) "• DeepSeek / OpenAI Direct: مفتاح مشفّر محفوظ" else "• DeepSeek / OpenAI Direct: بدون مفتاح")
+                },
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
+        }
+    }
+
     OutlinedTextField(
         value = modelInput,
         onValueChange = {
@@ -806,9 +856,11 @@ private fun SettingsTab(
     )
     FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
         listOf(
-            UserPreferences.DEFAULT_MODEL_ID,
             UserPreferences.GEMINI_PRIMARY_MODEL,
             UserPreferences.GEMINI_FALLBACK_MODEL,
+            UserPreferences.GEMINI_25_FLASH_MODEL,
+            UserPreferences.DEEPSEEK_CHAT_MODEL,
+            UserPreferences.DEEPSEEK_REASONER_MODEL,
         ).forEach { preset ->
             FilterChip(
                 selected = preferences.selectedModel == preset,
@@ -835,7 +887,7 @@ private fun SettingsTab(
     ) {
         Icon(Icons.Outlined.Sync, contentDescription = null, modifier = Modifier.size(18.dp))
         Spacer(Modifier.width(8.dp))
-        Text("جلب القائمة من /models والتحقق")
+        Text("تحديث النماذج المباشرة (/models)")
     }
     if (availableModels.isNotEmpty()) {
         Text(
@@ -877,7 +929,66 @@ private fun SettingsTab(
     }
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-    Text("وضع التنفيذ والوسيط", style = MaterialTheme.typography.titleMedium)
+    Text("مفاتيح الاتصال المباشر المشفّرة (BYOK)", style = MaterialTheme.typography.titleMedium)
+    Text(
+        text = "تُحفظ مفاتيحك مشفّرةً داخل Android Keystore وتُرسل مباشرةً إلى Google Gemini أو DeepSeek دون المرور بأي وسيط.",
+        style = MaterialTheme.typography.bodySmall,
+        color = MaterialTheme.colorScheme.onSurfaceVariant,
+    )
+    OutlinedTextField(
+        value = geminiKeyInput,
+        onValueChange = { geminiKeyInput = it },
+        label = { Text("مفتاح Google Gemini المباشر (اختياري)") },
+        placeholder = { Text("AIza...") },
+        visualTransformation = PasswordVisualTransformation(),
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = llmKeyInput,
+        onValueChange = { llmKeyInput = it },
+        label = { Text("مفتاح DeepSeek / OpenAI المباشر (اختياري)") },
+        placeholder = { Text("sk-...") },
+        visualTransformation = PasswordVisualTransformation(),
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    OutlinedTextField(
+        value = llmBaseUrlInput,
+        onValueChange = { llmBaseUrlInput = it },
+        label = { Text("عنوان API للاتصال المباشر") },
+        placeholder = {
+            Text(
+                DirectKeysState.DEFAULT_LLM_BASE_URL,
+                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+            )
+        },
+        textStyle = LocalTextStyle.current.copy(
+            textDirection = TextDirection.Ltr,
+            fontFamily = JetBrainsMonoFontFamily,
+        ),
+        singleLine = true,
+        modifier = Modifier.fillMaxWidth(),
+    )
+    Button(
+        onClick = { onSaveDirectKeys(geminiKeyInput, llmKeyInput, llmBaseUrlInput) },
+        modifier = Modifier.fillMaxWidth().height(48.dp).testTag("save_direct_keys_button"),
+    ) {
+        Icon(Icons.Outlined.Key, contentDescription = null, modifier = Modifier.size(18.dp))
+        Spacer(Modifier.width(8.dp))
+        Text("حفظ المفاتيح مشفّرةً محلياً")
+    }
+
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Text("وضع التنفيذ والكتابة", style = MaterialTheme.typography.titleMedium)
 
     ExecutionMode.entries.forEach { mode ->
         FilterChip(
@@ -895,26 +1006,38 @@ private fun SettingsTab(
         onUpdatePreferences { p -> p.copy(directWriteEnabled = enabled) }
     }
 
-    OutlinedTextField(
-        value = workerUrlInput,
-        onValueChange = {
-            workerUrlInput = it
-            onUpdatePreferences { p -> p.copy(workerBaseUrl = it) }
-        },
-        label = { Text("رابط وسيط Cloudflare Worker") },
-        placeholder = {
-            Text(
-                "https://smart-code-studio-proxy.yourname.workers.dev",
-                style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
-            )
-        },
-        textStyle = LocalTextStyle.current.copy(
-            textDirection = TextDirection.Ltr,
-            fontFamily = JetBrainsMonoFontFamily,
-        ),
-        singleLine = true,
+    TextButton(
+        onClick = { showOptionalWorker = !showOptionalWorker },
         modifier = Modifier.fillMaxWidth(),
-    )
+    ) {
+        Text(
+            if (showOptionalWorker) "إخفاء إعداد الوسيط الاختياري"
+            else "وسيط Cloudflare Worker (اختياري للطوارئ)"
+        )
+    }
+
+    if (showOptionalWorker) {
+        OutlinedTextField(
+            value = workerUrlInput,
+            onValueChange = {
+                workerUrlInput = it
+                onUpdatePreferences { p -> p.copy(workerBaseUrl = it) }
+            },
+            label = { Text("رابط وسيط Cloudflare Worker (اختياري)") },
+            placeholder = {
+                Text(
+                    "https://smart-code-studio-proxy.yourname.workers.dev",
+                    style = LocalTextStyle.current.copy(textDirection = TextDirection.Ltr),
+                )
+            },
+            textStyle = LocalTextStyle.current.copy(
+                textDirection = TextDirection.Ltr,
+                fontFamily = JetBrainsMonoFontFamily,
+            ),
+            singleLine = true,
+            modifier = Modifier.fillMaxWidth(),
+        )
+    }
 
     HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
     Text("المظهر والألوان والخلفية", style = MaterialTheme.typography.titleMedium)

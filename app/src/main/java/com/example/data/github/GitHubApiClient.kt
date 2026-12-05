@@ -2,6 +2,7 @@ package com.example.data.github
 
 import android.util.Base64
 import com.example.core.SecretGuard
+import com.example.model.BatchFileWrite
 import com.example.model.GitHubBranch
 import com.example.model.GitHubCommit
 import com.example.model.GitHubFileContent
@@ -11,6 +12,9 @@ import com.example.model.GitHubUser
 import com.example.model.ModelInfo
 import com.example.model.NewRepoRequest
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.withContext
 import okhttp3.MediaType.Companion.toMediaType
 import okhttp3.OkHttpClient
@@ -21,6 +25,20 @@ import org.json.JSONObject
 import java.io.IOException
 import java.net.URLEncoder
 import java.util.concurrent.TimeUnit
+
+data class GitHubDeviceCodeInfo(
+    val deviceCode: String,
+    val userCode: String,
+    val verificationUri: String,
+    val expiresInSec: Int,
+    val intervalSec: Int,
+)
+
+sealed interface DevicePollResult {
+    data object Pending : DevicePollResult
+    data class SlowDown(val newIntervalSec: Int) : DevicePollResult
+    data class Authorized(val accessToken: String, val user: GitHubUser) : DevicePollResult
+}
 
 class GitHubApiException(
     val statusCode: Int,
@@ -93,6 +111,164 @@ class GitHubApiClient {
                 }
             }
         }
+
+    /**
+     * Direct GitHub OAuth Device Flow (RFC 8628) — requires NO client secret and NO proxy server.
+     */
+    suspend fun requestDeviceCode(clientId: String): Result<GitHubDeviceCodeInfo> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val cleanId = clientId.trim()
+                require(cleanId.isNotBlank()) {
+                    "أدخل GitHub OAuth Client ID أولاً لبدء الربط المباشر."
+                }
+                val payload = JSONObject()
+                    .put("client_id", cleanId)
+                    .put("scope", "repo user:email")
+                    .toString()
+                    .toRequestBody(jsonMediaType)
+                val req = Request.Builder()
+                    .url("https://github.com/login/device/code")
+                    .header("Accept", "application/json")
+                    .header("User-Agent", "SmartCodeStudio-Android/1.0")
+                    .post(payload)
+                    .build()
+
+                val obj = JSONObject(executeJson(req, isGitHub = true))
+                val error = obj.optString("error")
+                if (error.isNotBlank()) {
+                    val desc = obj.optString("error_description").ifBlank { error }
+                    throw GitHubApiException(
+                        400,
+                        "تعذّر بدء GitHub Device Flow: $desc",
+                        "تأكد من صحة Client ID وتفعيل خيار 'Enable Device Flow' في إعدادات GitHub OAuth App."
+                    )
+                }
+                val deviceCode = obj.optString("device_code")
+                val userCode = obj.optString("user_code")
+                if (deviceCode.isBlank() || userCode.isBlank()) {
+                    throw GitHubApiException(
+                        500,
+                        "استجابة غير مكتملة من GitHub Device Flow.",
+                        "تأكد من تفعيل Device Flow على تطبيق OAuth في GitHub."
+                    )
+                }
+                GitHubDeviceCodeInfo(
+                    deviceCode = deviceCode,
+                    userCode = userCode,
+                    verificationUri = obj.optString("verification_uri").ifBlank { "https://github.com/login/device" },
+                    expiresInSec = obj.optInt("expires_in", 900).coerceAtLeast(60),
+                    intervalSec = obj.optInt("interval", 5).coerceAtLeast(5),
+                )
+            }
+        }
+
+    suspend fun pollDeviceAccessToken(
+        clientId: String,
+        deviceCode: String,
+        currentIntervalSec: Int,
+    ): Result<DevicePollResult> = withContext(Dispatchers.IO) {
+        runCatching {
+            val payload = JSONObject()
+                .put("client_id", clientId.trim())
+                .put("device_code", deviceCode)
+                .put("grant_type", "urn:ietf:params:oauth:grant-type:device_code")
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val req = Request.Builder()
+                .url("https://github.com/login/oauth/access_token")
+                .header("Accept", "application/json")
+                .header("User-Agent", "SmartCodeStudio-Android/1.0")
+                .post(payload)
+                .build()
+
+            val obj = JSONObject(executeJson(req, isGitHub = true))
+            val token = obj.optString("access_token")
+            if (token.isNotBlank()) {
+                val user = verifyUser(token).getOrElse { throw it }
+                return@runCatching DevicePollResult.Authorized(token, user)
+            }
+            when (val err = obj.optString("error")) {
+                "authorization_pending" -> DevicePollResult.Pending
+                "slow_down" -> DevicePollResult.SlowDown(currentIntervalSec + 5)
+                "expired_token" -> throw GitHubApiException(
+                    408,
+                    "انتهت صلاحية رمز الربط.",
+                    "أعد طلب رمز جديد واضغط تأكيد خلال 15 دقيقة."
+                )
+                "access_denied" -> throw GitHubApiException(
+                    403,
+                    "تم رفض التفويض من المتصفح.",
+                    "يمكنك إعادة المحاولة أو استخدام رمز مطوّر PAT."
+                )
+                else -> {
+                    val desc = obj.optString("error_description").ifBlank { err.ifBlank { "فشل إتمام الربط" } }
+                    throw GitHubApiException(400, desc, "تحقق من إعدادات تطبيق OAuth في GitHub.")
+                }
+            }
+        }
+    }
+
+    /**
+     * Fetches live available models directly from Google Gemini Native REST & DeepSeek/OpenAI APIs.
+     */
+    suspend fun fetchDirectProviderModels(
+        geminiApiKey: String,
+        llmApiKey: String,
+        llmBaseUrl: String,
+    ): Result<List<ModelInfo>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val collected = linkedMapOf<String, ModelInfo>()
+
+            if (geminiApiKey.isNotBlank()) {
+                val req = Request.Builder()
+                    .url("https://generativelanguage.googleapis.com/v1beta/models")
+                    .header("x-goog-api-key", geminiApiKey.trim())
+                    .get()
+                    .build()
+                runCatching { executeJson(req, isGitHub = false) }.onSuccess { raw ->
+                    val arr = JSONObject(raw).optJSONArray("models") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val methods = m.optJSONArray("supportedGenerationMethods")
+                        val supportsGen = methods == null || (0 until methods.length()).any {
+                            methods.optString(it) == "generateContent"
+                        }
+                        if (!supportsGen) continue
+                        val id = m.optString("name").removePrefix("models/").trim()
+                        if (id.isNotBlank()) {
+                            collected[id] = ModelInfo(id = id, ownedBy = "gemini-direct")
+                        }
+                    }
+                }
+            }
+
+            if (llmApiKey.isNotBlank()) {
+                val base = llmBaseUrl.trim().trimEnd('/').ifBlank { "https://api.deepseek.com/v1" }
+                val req = Request.Builder()
+                    .url("$base/models")
+                    .header("Authorization", "Bearer ${llmApiKey.trim()}")
+                    .header("Accept", "application/json")
+                    .get()
+                    .build()
+                runCatching { executeJson(req, isGitHub = false) }.onSuccess { raw ->
+                    val arr = JSONObject(raw).optJSONArray("data") ?: JSONArray()
+                    for (i in 0 until arr.length()) {
+                        val m = arr.optJSONObject(i) ?: continue
+                        val id = m.optString("id").trim()
+                        if (id.isNotBlank()) {
+                            collected[id] = ModelInfo(
+                                id = id,
+                                ownedBy = m.optString("owned_by").ifBlank { "deepseek-direct" }
+                            )
+                        }
+                    }
+                }
+            }
+
+            collected.values.toList()
+        }
+    }
 
     suspend fun verifyUser(token: String): Result<GitHubUser> = withContext(Dispatchers.IO) {
         runCatching {
@@ -411,6 +587,121 @@ class GitHubApiClient {
             ).delete(json.toString().toRequestBody(jsonMediaType)).build()
             val resp = JSONObject(executeJson(req))
             resp.optJSONObject("commit")?.optString("sha").orEmpty()
+        }
+    }
+
+    /**
+     * Atomic multi-file commit via GitHub Git Data API (Blobs -> Tree -> Commit -> Ref PATCH).
+     */
+    suspend fun commitMultipleFiles(
+        token: String,
+        owner: String,
+        repo: String,
+        branch: String,
+        files: List<BatchFileWrite>,
+        commitMessage: String,
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            require(files.isNotEmpty()) { "قائمة الملفات فارغة." }
+            for (f in files) {
+                if (SecretGuard.isSensitiveEnvFile(f.path)) {
+                    throw GitHubApiException(
+                        400,
+                        "تم حظر الكتابة في الملف الحساس '${f.path}'.",
+                        "استخدم .env.example بقيم افتراضية فقط."
+                    )
+                }
+                val foundSecrets = SecretGuard.detectSecrets(f.content)
+                if (foundSecrets.isNotEmpty()) {
+                    throw GitHubApiException(
+                        400,
+                        "تم اكتشاف بيانات سرية محتملة في '${f.path}' (${foundSecrets.joinToString("، ")}).",
+                        "أزل المفاتيح السرية واستبدلها بمتغيرات بيئية."
+                    )
+                }
+            }
+
+            val encodedBranch = URLEncoder.encode(branch, "UTF-8")
+            val refReq = githubRequest(
+                "https://api.github.com/repos/$owner/$repo/git/ref/heads/$encodedBranch",
+                token
+            ).get().build()
+            val baseCommitSha = JSONObject(executeJson(refReq))
+                .getJSONObject("object")
+                .getString("sha")
+
+            val baseCommitReq = githubRequest(
+                "https://api.github.com/repos/$owner/$repo/git/commits/$baseCommitSha",
+                token
+            ).get().build()
+            val baseTreeSha = JSONObject(executeJson(baseCommitReq))
+                .getJSONObject("tree")
+                .getString("sha")
+
+            // Create blobs in parallel
+            val treeEntries = coroutineScope {
+                files.map { f ->
+                    async {
+                        val cleanPath = f.path.trimStart('/')
+                        val encoded = Base64.encodeToString(
+                            f.content.toByteArray(Charsets.UTF_8),
+                            Base64.NO_WRAP
+                        )
+                        val blobBody = JSONObject()
+                            .put("content", encoded)
+                            .put("encoding", "base64")
+                            .toString()
+                            .toRequestBody(jsonMediaType)
+                        val blobReq = githubRequest(
+                            "https://api.github.com/repos/$owner/$repo/git/blobs",
+                            token
+                        ).post(blobBody).build()
+                        val blobSha = JSONObject(executeJson(blobReq)).getString("sha")
+                        JSONObject()
+                            .put("path", cleanPath)
+                            .put("mode", "100644")
+                            .put("type", "blob")
+                            .put("sha", blobSha)
+                    }
+                }.awaitAll()
+            }
+
+            val treeArray = JSONArray().apply { treeEntries.forEach { put(it) } }
+            val treeBody = JSONObject()
+                .put("base_tree", baseTreeSha)
+                .put("tree", treeArray)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val treeReq = githubRequest(
+                "https://api.github.com/repos/$owner/$repo/git/trees",
+                token
+            ).post(treeBody).build()
+            val newTreeSha = JSONObject(executeJson(treeReq)).getString("sha")
+
+            val commitBody = JSONObject()
+                .put("message", commitMessage)
+                .put("tree", newTreeSha)
+                .put("parents", JSONArray().put(baseCommitSha))
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val commitReq = githubRequest(
+                "https://api.github.com/repos/$owner/$repo/git/commits",
+                token
+            ).post(commitBody).build()
+            val newCommitSha = JSONObject(executeJson(commitReq)).getString("sha")
+
+            val patchBody = JSONObject()
+                .put("sha", newCommitSha)
+                .put("force", false)
+                .toString()
+                .toRequestBody(jsonMediaType)
+            val patchReq = githubRequest(
+                "https://api.github.com/repos/$owner/$repo/git/refs/heads/$encodedBranch",
+                token
+            ).patch(patchBody).build()
+            executeJson(patchReq)
+
+            newCommitSha
         }
     }
 

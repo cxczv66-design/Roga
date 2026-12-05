@@ -189,7 +189,7 @@ fun AuthScreen(
                         border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     ) {
                         Text(
-                            text = "تنبيه: ملف google-services.json غير مدمج في هذه النسخة، لذا تسجيل Google والمزامنة السحابية معطّلان مؤقتاً. يمكنك الدخول مباشرة بالوضع المحلي واستخدام GitHub ووسيط Cloudflare Worker.",
+                            text = "تنبيه: ملف google-services.json غير مدمج في هذه النسخة، لذا تسجيل Google والمزامنة السحابية معطّلان مؤقتاً. يمكنك الدخول مباشرة بالوضع المحلي واستخدام الاتصال المباشر مع GitHub وGemini / DeepSeek.",
                             style = MaterialTheme.typography.bodySmall,
                             color = MaterialTheme.colorScheme.onSecondaryContainer,
                             modifier = Modifier.padding(14.dp),
