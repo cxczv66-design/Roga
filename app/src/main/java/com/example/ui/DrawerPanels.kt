@@ -858,7 +858,7 @@ private fun SettingsTab(
         listOf(
             UserPreferences.GEMINI_PRIMARY_MODEL,
             UserPreferences.GEMINI_FALLBACK_MODEL,
-            UserPreferences.GEMINI_25_FLASH_MODEL,
+            UserPreferences.GEMINI_38_FLASH_MODEL,
             UserPreferences.DEEPSEEK_CHAT_MODEL,
             UserPreferences.DEEPSEEK_REASONER_MODEL,
         ).forEach { preset ->

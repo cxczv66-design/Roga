@@ -603,27 +603,44 @@ class AgentAiEngine {
             }
         }
 
-        // Priority 2: Direct DeepSeek / OpenAI-compatible if non-Gemini model selected with direct key
-        if (!preferredModelName.startsWith("gemini-", ignoreCase = true) && directKeys.hasLlmKey) {
-            val directLlm = runOpenAiAgentLoop(
-                baseUrl = directKeys.llmBaseUrl,
-                bearerToken = directKeys.llmApiKey,
-                modelName = preferredModelName,
-                systemPrompt = "أنت «استوديو الكود الذكي». أجب بالعربية التقنية الواضحة بدقة ومنهجية.",
-                history = history,
-                userPrompt = query,
-                includeRepoTools = false,
-                includeSearchWeb = firebaseAvailable,
-                callbacks = callbacks,
-            )
-            if (directLlm.isSuccess) return
+        // Priority 2: Direct DeepSeek / OpenAI-compatible if non-Gemini model selected
+        if (!preferredModelName.startsWith("gemini-", ignoreCase = true)) {
+            if (directKeys.hasLlmKey) {
+                val directLlm = runOpenAiAgentLoop(
+                    baseUrl = directKeys.llmBaseUrl,
+                    bearerToken = directKeys.llmApiKey,
+                    modelName = preferredModelName,
+                    systemPrompt = "أنت «استوديو الكود الذكي». أجب بالعربية التقنية الواضحة بدقة ومنهجية.",
+                    history = history,
+                    userPrompt = query,
+                    includeRepoTools = false,
+                    includeSearchWeb = firebaseAvailable,
+                    callbacks = callbacks,
+                )
+                if (directLlm.isSuccess) return
+                if (workerBaseUrl.isBlank()) {
+                    callbacks.onTextDelta(
+                        "تعذّر الاتصال المباشر بالنموذج `$preferredModelName`: ${directLlm.exceptionOrNull()?.message.orEmpty()}"
+                    )
+                    return
+                }
+            } else if (workerBaseUrl.isBlank()) {
+                callbacks.onTextDelta(
+                    "اخترت النموذج `$preferredModelName` لكن مفتاح DeepSeek / OpenAI غير محفوظ بعد. افتح القائمة الجانبية ← الإعدادات ← مفاتيح الاتصال المباشر لحفظ مفتاحك مشفّراً، أو اختر نموذج Gemini (مثل `gemini-3.5-flash-lite`)."
+                )
+                return
+            }
         }
 
         if (!firebaseAvailable) {
             if (directKeys.hasGeminiKey) {
                 val nativeRes = nativeGeminiClient.runAgentLoop(
                     apiKey = directKeys.geminiApiKey,
-                    modelName = UserPreferences.GEMINI_25_FLASH_MODEL,
+                    modelName = if (preferredModelName.startsWith("gemini-", ignoreCase = true)) {
+                        preferredModelName
+                    } else {
+                        UserPreferences.GEMINI_DIRECT_DEFAULT_MODEL
+                    },
                     systemPrompt = systemText,
                     history = history,
                     userPrompt = query,
@@ -741,8 +758,10 @@ class AgentAiEngine {
                 )
                 if (directRes.isSuccess) return
                 Log.w(TAG, "Direct LLM call failed", directRes.exceptionOrNull())
-                if (!firebaseAvailable && workerBaseUrl.isBlank() && !directKeys.hasGeminiKey) {
-                    callbacks.onTextDelta("تعذّر الاتصال المباشر بالنموذج `$preferredModelName`: ${directRes.exceptionOrNull()?.message.orEmpty()}")
+                if (workerBaseUrl.isBlank()) {
+                    callbacks.onTextDelta(
+                        "تعذّر الاتصال المباشر بالنموذج `$preferredModelName`: ${directRes.exceptionOrNull()?.message.orEmpty()}"
+                    )
                     return
                 }
             }
@@ -759,11 +778,13 @@ class AgentAiEngine {
                     callbacks = callbacks,
                 )
                 if (workerRes.isSuccess) return
-                if (!firebaseAvailable && !directKeys.hasGeminiKey) {
-                    callbacks.onTextDelta("تعذّر إكمال الطلب عبر Worker: ${workerRes.exceptionOrNull()?.message.orEmpty()}")
-                    return
-                }
+                callbacks.onTextDelta("تعذّر إكمال الطلب عبر Worker: ${workerRes.exceptionOrNull()?.message.orEmpty()}")
+                return
             }
+            callbacks.onTextDelta(
+                "اخترت النموذج `$preferredModelName` لكن مفتاح DeepSeek / OpenAI غير محفوظ بعد. افتح الإعدادات ← مفاتيح الاتصال المباشر لحفظ المفتاح مشفّراً، أو اختر نموذج Gemini."
+            )
+            return
         }
 
         // Route B: Gemini direct API Key (Native v1beta REST with real thoughtSignature & zero proxy)
@@ -772,7 +793,7 @@ class AgentAiEngine {
                 (isGeminiSelected && preferredModelName !in FIREBASE_AI_ONLY_MODELS)
             )
         if (shouldUseDirectNativeGemini) {
-            val nativeModel = if (isGeminiSelected) preferredModelName else UserPreferences.GEMINI_25_FLASH_MODEL
+            val nativeModel = if (isGeminiSelected) preferredModelName else UserPreferences.GEMINI_DIRECT_DEFAULT_MODEL
             val nativeRes = nativeGeminiClient.runAgentLoop(
                 apiKey = directKeys.geminiApiKey,
                 modelName = nativeModel,
@@ -970,7 +991,7 @@ class AgentAiEngine {
         if (directKeys.hasGeminiKey && (!firebaseAvailable || (isGemini && preferredModelName !in FIREBASE_AI_ONLY_MODELS))) {
             val raw = nativeGeminiClient.streamSingleCompletion(
                 apiKey = directKeys.geminiApiKey,
-                modelName = if (isGemini) preferredModelName else UserPreferences.GEMINI_25_FLASH_MODEL,
+                modelName = if (isGemini) preferredModelName else UserPreferences.GEMINI_DIRECT_DEFAULT_MODEL,
                 systemPrompt = sysPrompt,
                 userPrompt = prompt,
                 responseMimeType = "application/json",
@@ -1109,7 +1130,7 @@ class AgentAiEngine {
         if (directKeys.hasGeminiKey && (!firebaseAvailable || (isGemini && preferredModelName !in FIREBASE_AI_ONLY_MODELS))) {
             val nativeReport = nativeGeminiClient.streamSingleCompletion(
                 apiKey = directKeys.geminiApiKey,
-                modelName = if (isGemini) preferredModelName else UserPreferences.GEMINI_25_FLASH_MODEL,
+                modelName = if (isGemini) preferredModelName else UserPreferences.GEMINI_DIRECT_DEFAULT_MODEL,
                 systemPrompt = systemText,
                 userPrompt = prompt,
             )
@@ -1270,6 +1291,7 @@ class AgentAiEngine {
                 }
 
                 val assistantContent = StringBuilder()
+                val assistantReasoning = StringBuilder()
                 val toolBuilders = sortedMapOf<Int, WorkerToolCallBuilder>()
 
                 withContext(Dispatchers.IO) {
@@ -1303,6 +1325,7 @@ class AgentAiEngine {
                                 if (delta != null) {
                                     val reasoning = delta.optString("reasoning_content")
                                     if (reasoning.isNotBlank() && reasoning != "null") {
+                                        assistantReasoning.append(reasoning)
                                         callbacks.onThinkingDelta(reasoning)
                                     }
                                     val contentDelta = delta.optString("content")
@@ -1402,12 +1425,14 @@ class AgentAiEngine {
                     functionCallsList.add(FunctionCallPart(tb.name, parsedArgs))
                 }
 
-                messages.put(
-                    JSONObject()
-                        .put("role", "assistant")
-                        .put("content", assistantContent.toString())
-                        .put("tool_calls", assistantToolCallsJson)
-                )
+                val assistantMsg = JSONObject()
+                    .put("role", "assistant")
+                    .put("content", assistantContent.toString())
+                    .put("tool_calls", assistantToolCallsJson)
+                if (assistantReasoning.isNotEmpty()) {
+                    assistantMsg.put("reasoning_content", assistantReasoning.toString())
+                }
+                messages.put(assistantMsg)
 
                 val toolResults = executeToolBatch(functionCallsList, callbacks)
                 buildersList.forEachIndexed { idx, tb ->

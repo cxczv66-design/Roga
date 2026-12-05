@@ -2,6 +2,7 @@ package com.example.data.ai
 
 import com.example.model.GroundingSource
 import com.example.model.TokenUsage
+import com.example.model.UserPreferences
 import com.google.firebase.ai.type.Content
 import com.google.firebase.ai.type.FunctionCallPart
 import com.google.firebase.ai.type.TextPart
@@ -12,7 +13,6 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonArray
-import kotlinx.serialization.json.JsonElement
 import kotlinx.serialization.json.JsonObject
 import kotlinx.serialization.json.JsonPrimitive
 import kotlinx.serialization.json.booleanOrNull
@@ -20,7 +20,6 @@ import kotlinx.serialization.json.buildJsonArray
 import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.contentOrNull
 import kotlinx.serialization.json.intOrNull
-import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
 import kotlinx.serialization.json.put
@@ -34,14 +33,17 @@ import java.io.InputStreamReader
 
 /**
  * Direct Native Google Gemini REST Client (`v1beta/models/{model}:streamGenerateContent?alt=sse`).
- * Connects directly from Android to Google Gemini API with zero proxy and preserves
- * `thoughtSignature` and raw `model` parts natively across multi-turn tool calls.
+ * Connects directly from Android to Google Gemini API with zero proxy, preserves
+ * `thoughtSignature` and raw `model` parts natively across multi-turn tool calls,
+ * and automatically falls back from deprecated/404 model IDs to active models.
  */
 class NativeGeminiDirectClient(
     private val httpClient: OkHttpClient,
     private val jsonParser: Json,
 ) {
     private val jsonMediaType = "application/json; charset=utf-8".toMediaType()
+
+    private class ModelUnavailableException(message: String) : IllegalStateException(message)
 
     suspend fun streamSingleCompletion(
         apiKey: String,
@@ -51,7 +53,6 @@ class NativeGeminiDirectClient(
         responseMimeType: String? = null,
     ): Result<String> = withContext(Dispatchers.IO) {
         try {
-            val cleanModel = normalizeGeminiModelId(modelName)
             val payload = buildJsonObject {
                 put(
                     "systemInstruction",
@@ -85,41 +86,55 @@ class NativeGeminiDirectClient(
                 )
             }
 
-            val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
-            val req = Request.Builder()
-                .url(url)
-                .header("x-goog-api-key", apiKey.trim())
-                .post(payload.toString().toRequestBody(jsonMediaType))
-                .build()
+            val candidates = buildCandidateModels(modelName, apiKey)
+            var lastUnavailableErr: ModelUnavailableException? = null
 
-            httpClient.newCall(req).execute().use { resp ->
-                val raw = resp.body?.string().orEmpty()
-                if (!resp.isSuccessful) {
-                    return@withContext Result.failure(
-                        IllegalStateException(formatGeminiError(resp.code, raw, jsonParser))
-                    )
-                }
-                val root = runCatching { jsonParser.parseToJsonElement(raw).jsonObject }.getOrNull()
-                val parts = root?.get("candidates")
-                    ?.let { it as? JsonArray }
-                    ?.firstOrNull()
-                    ?.let { it as? JsonObject }
-                    ?.get("content")
-                    ?.let { it as? JsonObject }
-                    ?.get("parts")
-                    ?.let { it as? JsonArray }
+            for (cleanModel in candidates) {
+                currentCoroutineContext().ensureActive()
+                val url = "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:generateContent"
+                val req = Request.Builder()
+                    .url(url)
+                    .header("x-goog-api-key", apiKey.trim())
+                    .post(payload.toString().toRequestBody(jsonMediaType))
+                    .build()
 
-                val text = buildString {
-                    parts?.forEach { elem ->
-                        val part = elem as? JsonObject ?: return@forEach
-                        val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
-                        if (!isThought) {
-                            append(part["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                val outcome = httpClient.newCall(req).execute().use { resp ->
+                    val raw = resp.body?.string().orEmpty()
+                    if (!resp.isSuccessful) {
+                        val formatted = formatGeminiError(resp.code, raw, jsonParser)
+                        if (isModelUnavailableError(resp.code, raw)) {
+                            lastUnavailableErr = ModelUnavailableException(formatted)
+                            return@use null
+                        }
+                        return@withContext Result.failure(IllegalStateException(formatted))
+                    }
+                    val root = runCatching { jsonParser.parseToJsonElement(raw).jsonObject }.getOrNull()
+                    val parts = root?.get("candidates")
+                        ?.let { it as? JsonArray }
+                        ?.firstOrNull()
+                        ?.let { it as? JsonObject }
+                        ?.get("content")
+                        ?.let { it as? JsonObject }
+                        ?.get("parts")
+                        ?.let { it as? JsonArray }
+
+                    val text = buildString {
+                        parts?.forEach { elem ->
+                            val part = elem as? JsonObject ?: return@forEach
+                            val isThought = part["thought"]?.jsonPrimitive?.booleanOrNull == true
+                            if (!isThought) {
+                                append(part["text"]?.jsonPrimitive?.contentOrNull.orEmpty())
+                            }
                         }
                     }
+                    Result.success(text)
                 }
-                Result.success(text)
+                if (outcome != null) return@withContext outcome
             }
+
+            Result.failure(
+                lastUnavailableErr ?: IllegalStateException("لم يتم العثور على نموذج Gemini فعّال لمفتاح API الحالي.")
+            )
         } catch (e: CancellationException) {
             throw e
         } catch (e: Exception) {
@@ -139,7 +154,6 @@ class NativeGeminiDirectClient(
         executeToolBatch: suspend (List<FunctionCallPart>) -> List<AgentToolResult>,
     ): Result<Unit> {
         return try {
-            val cleanModel = normalizeGeminiModelId(modelName)
             val contents = buildInitialContents(history, userPrompt).toMutableList()
 
             val declarationsElement: JsonArray? = if (functionDeclarationsJson.length() > 0) {
@@ -157,6 +171,9 @@ class NativeGeminiDirectClient(
                     add(buildJsonObject { put("googleSearch", buildJsonObject {}) })
                 }
             }
+
+            var activeModel = normalizeGeminiModelId(modelName)
+            var fallbackQueue: MutableList<String>? = null
 
             val maxLoops = 16
             for (loop in 0 until maxLoops) {
@@ -187,44 +204,72 @@ class NativeGeminiDirectClient(
                 var entryPointHtml: String? = null
 
                 withContext(Dispatchers.IO) {
-                    val url =
-                        "https://generativelanguage.googleapis.com/v1beta/models/$cleanModel:streamGenerateContent?alt=sse"
-                    val req = Request.Builder()
-                        .url(url)
-                        .header("x-goog-api-key", apiKey.trim())
-                        .post(payload.toString().toRequestBody(jsonMediaType))
-                        .build()
+                    var currentAttemptModel = activeModel
+                    while (true) {
+                        currentCoroutineContext().ensureActive()
+                        val url =
+                            "https://generativelanguage.googleapis.com/v1beta/models/$currentAttemptModel:streamGenerateContent?alt=sse"
+                        val req = Request.Builder()
+                            .url(url)
+                            .header("x-goog-api-key", apiKey.trim())
+                            .post(payload.toString().toRequestBody(jsonMediaType))
+                            .build()
 
-                    httpClient.newCall(req).execute().use { resp ->
-                        if (!resp.isSuccessful) {
-                            val rawErr = resp.body?.string().orEmpty()
-                            throw IllegalStateException(formatGeminiError(resp.code, rawErr, jsonParser))
-                        }
-                        val source = resp.body?.byteStream()
-                            ?: throw IllegalStateException("Empty Gemini Native SSE stream")
-                        BufferedReader(InputStreamReader(source)).use { reader ->
-                            var line: String?
-                            while (reader.readLine().also { line = it } != null) {
-                                currentCoroutineContext().ensureActive()
-                                val trimmed = line.orEmpty().trim()
-                                if (!trimmed.startsWith("data:")) continue
-                                val data = trimmed.removePrefix("data:").trim()
-                                if (data.isBlank() || data == "[DONE]") continue
+                        var shouldRetryWithNextModel = false
+                        var unavailableEx: ModelUnavailableException? = null
 
-                                val chunkJson = runCatching {
-                                    jsonParser.parseToJsonElement(data) as? JsonObject
-                                }.getOrNull() ?: continue
+                        httpClient.newCall(req).execute().use { resp ->
+                            if (!resp.isSuccessful) {
+                                val rawErr = resp.body?.string().orEmpty()
+                                val formatted = formatGeminiError(resp.code, rawErr, jsonParser)
+                                if (loop == 0 && isModelUnavailableError(resp.code, rawErr)) {
+                                    unavailableEx = ModelUnavailableException(formatted)
+                                    shouldRetryWithNextModel = true
+                                    return@use
+                                }
+                                throw IllegalStateException(formatted)
+                            }
+                            val source = resp.body?.byteStream()
+                                ?: throw IllegalStateException("Empty Gemini Native SSE stream")
+                            BufferedReader(InputStreamReader(source)).use { reader ->
+                                var line: String?
+                                while (reader.readLine().also { line = it } != null) {
+                                    currentCoroutineContext().ensureActive()
+                                    val trimmed = line.orEmpty().trim()
+                                    if (!trimmed.startsWith("data:")) continue
+                                    val data = trimmed.removePrefix("data:").trim()
+                                    if (data.isBlank() || data == "[DONE]") continue
 
-                                processNativeChunk(
-                                    chunkJson = chunkJson,
-                                    collectedModelParts = collectedModelParts,
-                                    collectedFunctionCalls = collectedFunctionCalls,
-                                    collectedSources = collectedSources,
-                                    onSearchHtml = { html -> entryPointHtml = html },
-                                    callbacks = callbacks,
-                                )
+                                    val chunkJson = runCatching {
+                                        jsonParser.parseToJsonElement(data) as? JsonObject
+                                    }.getOrNull() ?: continue
+
+                                    processNativeChunk(
+                                        chunkJson = chunkJson,
+                                        collectedModelParts = collectedModelParts,
+                                        collectedFunctionCalls = collectedFunctionCalls,
+                                        collectedSources = collectedSources,
+                                        onSearchHtml = { html -> entryPointHtml = html },
+                                        callbacks = callbacks,
+                                    )
+                                }
                             }
                         }
+
+                        if (!shouldRetryWithNextModel) {
+                            activeModel = currentAttemptModel
+                            break
+                        }
+
+                        val queue = fallbackQueue ?: buildCandidateModels(currentAttemptModel, apiKey)
+                            .filterNot { it.equals(currentAttemptModel, ignoreCase = true) }
+                            .toMutableList()
+                            .also { fallbackQueue = it }
+
+                        if (queue.isEmpty()) {
+                            throw (unavailableEx ?: IllegalStateException("لا توجد نماذج Gemini متاحة لهذا المفتاح."))
+                        }
+                        currentAttemptModel = queue.removeAt(0)
                     }
                 }
 
@@ -277,10 +322,76 @@ class NativeGeminiDirectClient(
         }
     }
 
+    private fun buildCandidateModels(requested: String, apiKey: String): List<String> {
+        val ordered = linkedSetOf<String>()
+        val normalized = normalizeGeminiModelId(requested)
+        ordered.add(normalized)
+        ordered.add(UserPreferences.GEMINI_FALLBACK_MODEL)
+        ordered.add(UserPreferences.GEMINI_38_FLASH_MODEL)
+        ordered.add(UserPreferences.GEMINI_PRIMARY_MODEL)
+        discoverGenerateContentModels(apiKey).forEach { ordered.add(it) }
+        return ordered.toList()
+    }
+
+    private fun discoverGenerateContentModels(apiKey: String): List<String> {
+        val cleanKey = apiKey.trim()
+        if (cleanKey.isBlank()) return emptyList()
+        return runCatching {
+            val req = Request.Builder()
+                .url("https://generativelanguage.googleapis.com/v1beta/models")
+                .header("x-goog-api-key", cleanKey)
+                .get()
+                .build()
+            httpClient.newCall(req).execute().use { resp ->
+                if (!resp.isSuccessful) return@use emptyList()
+                val raw = resp.body?.string().orEmpty()
+                val root = jsonParser.parseToJsonElement(raw) as? JsonObject ?: return@use emptyList()
+                val models = root["models"] as? JsonArray ?: return@use emptyList()
+                val found = mutableListOf<String>()
+                for (elem in models) {
+                    val obj = elem as? JsonObject ?: continue
+                    val methods = (obj["supportedGenerationMethods"] as? JsonArray)
+                        ?.mapNotNull { (it as? JsonPrimitive)?.contentOrNull }
+                        .orEmpty()
+                    if ("generateContent" !in methods) continue
+                    val id = (obj["name"] as? JsonPrimitive)?.contentOrNull
+                        ?.removePrefix("models/")
+                        ?.trim()
+                        .orEmpty()
+                    if (id.startsWith("gemini-", ignoreCase = true) && !id.contains("embedding", ignoreCase = true)) {
+                        found.add(id)
+                    }
+                }
+                found.sortedByDescending {
+                    when {
+                        "flash-lite" in it -> 3
+                        "flash" in it -> 2
+                        "pro" in it -> 1
+                        else -> 0
+                    }
+                }
+            }
+        }.getOrDefault(emptyList())
+    }
+
     companion object {
+        const val DEFAULT_DIRECT_GEMINI_MODEL = UserPreferences.GEMINI_FALLBACK_MODEL
+
         fun normalizeGeminiModelId(raw: String): String {
             val cleaned = raw.trim().removePrefix("models/")
-            return cleaned.ifBlank { "gemini-2.5-flash" }
+            return when {
+                cleaned.isBlank() -> DEFAULT_DIRECT_GEMINI_MODEL
+                cleaned.equals("gemini-2.5-flash", ignoreCase = true) -> DEFAULT_DIRECT_GEMINI_MODEL
+                else -> cleaned
+            }
+        }
+
+        fun isModelUnavailableError(code: Int, rawBody: String): Boolean {
+            if (code == 404) return true
+            val lower = rawBody.lowercase()
+            return "no longer available" in lower ||
+                "is not found" in lower ||
+                "not supported for generatecontent" in lower
         }
 
         fun buildInitialContents(history: List<Content>, userPrompt: String): JsonArray {

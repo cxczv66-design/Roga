@@ -71,7 +71,7 @@ data class UserPreferences(
         const val GEMINI_PRIMARY_MODEL = "gemini-4-hydrogen"
         const val GEMINI_FALLBACK_MODEL = "gemini-3.5-flash-lite"
         const val GEMINI_38_FLASH_MODEL = "gemini-3.8-flash"
-        const val GEMINI_25_FLASH_MODEL = "gemini-2.5-flash"
+        const val GEMINI_DIRECT_DEFAULT_MODEL = GEMINI_FALLBACK_MODEL
         const val DEEPSEEK_CHAT_MODEL = "deepseek-chat"
         const val DEEPSEEK_REASONER_MODEL = "deepseek-reasoner"
         const val DEFAULT_MODEL_ID = GEMINI_PRIMARY_MODEL

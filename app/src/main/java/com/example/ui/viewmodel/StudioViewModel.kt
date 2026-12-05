@@ -792,7 +792,7 @@ class StudioViewModel(
             if (merged.isEmpty()) {
                 merged[UserPreferences.GEMINI_PRIMARY_MODEL] = ModelInfo(UserPreferences.GEMINI_PRIMARY_MODEL, "firebase-ai-logic")
                 merged[UserPreferences.GEMINI_FALLBACK_MODEL] = ModelInfo(UserPreferences.GEMINI_FALLBACK_MODEL, "firebase-ai-logic")
-                merged[UserPreferences.GEMINI_25_FLASH_MODEL] = ModelInfo(UserPreferences.GEMINI_25_FLASH_MODEL, "gemini-direct")
+                merged[UserPreferences.GEMINI_38_FLASH_MODEL] = ModelInfo(UserPreferences.GEMINI_38_FLASH_MODEL, "gemini-direct")
                 merged[UserPreferences.DEEPSEEK_CHAT_MODEL] = ModelInfo(UserPreferences.DEEPSEEK_CHAT_MODEL, "deepseek-direct")
                 merged[UserPreferences.DEEPSEEK_REASONER_MODEL] = ModelInfo(UserPreferences.DEEPSEEK_REASONER_MODEL, "deepseek-direct")
             }
@@ -812,7 +812,7 @@ class StudioViewModel(
         }
         val exists = models.any { it.id.equals(selected.trim(), ignoreCase = true) }
         _modelWarning.value = if (!exists) {
-            "تحذير: النموذج '$selected' غير موجود في قائمة /models المسترجعة. سيعمل التطبيق احتياطياً عبر gemini-4-hydrogen أو اختر نموذجاً من القائمة."
+            "تحذير: النموذج '$selected' غير موجود في قائمة /models المسترجعة. تأكد من مفتاح المزوّد أو اختر نموذجاً من القائمة (مثل ${UserPreferences.GEMINI_FALLBACK_MODEL})."
         } else {
             null
         }

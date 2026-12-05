@@ -157,9 +157,17 @@ class StudioCoreUnitTest {
     }
 
     @Test
-    fun `nativeGeminiDirectClient normalizes models and formats errors`() {
-        assertEquals("gemini-2.5-flash", NativeGeminiDirectClient.normalizeGeminiModelId("models/gemini-2.5-flash"))
-        assertEquals("gemini-2.5-flash", NativeGeminiDirectClient.normalizeGeminiModelId("   "))
+    fun `nativeGeminiDirectClient normalizes models and detects 404 deprecation errors`() {
+        assertEquals("gemini-3.5-flash-lite", NativeGeminiDirectClient.normalizeGeminiModelId("models/gemini-2.5-flash"))
+        assertEquals("gemini-3.5-flash-lite", NativeGeminiDirectClient.normalizeGeminiModelId("   "))
+        assertEquals("gemini-3.8-flash", NativeGeminiDirectClient.normalizeGeminiModelId("models/gemini-3.8-flash"))
+        assertTrue(
+            NativeGeminiDirectClient.isModelUnavailableError(
+                404,
+                """{"error":{"message":"This model models/gemini-2.5-flash is no longer available to new users."}}"""
+            )
+        )
+        assertFalse(NativeGeminiDirectClient.isModelUnavailableError(401, """{"error":{"message":"Invalid API key"}}"""))
         assertEquals(
             "Gemini Direct HTTP 400: Invalid API key",
             NativeGeminiDirectClient.formatGeminiError(400, """{"error":{"message":"Invalid API key"}}""")
